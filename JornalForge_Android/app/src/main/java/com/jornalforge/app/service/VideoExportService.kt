@@ -16,6 +16,7 @@ import com.arthenica.ffmpegkit.ReturnCode
 import com.jornalforge.app.audio.MouthState
 import com.jornalforge.app.audio.PiperTtsEngine
 import com.jornalforge.app.audio.SceneAudioData
+import com.jornalforge.app.model.NormalizedScene
 import com.jornalforge.app.model.NormalizedScript
 import com.jornalforge.app.model.ScriptParser
 import com.jornalforge.app.model.VideoAspect
@@ -25,6 +26,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 
 sealed class ExportStatus {
     object Idle : ExportStatus()
@@ -102,7 +107,6 @@ class VideoExportService : Service() {
                 }
             }
 
-            // Verificar espaço livre antes de iniciar
             val stat = StatFs(cacheDir.absolutePath)
             val availableMegabytes = (stat.availableBlocksLong * stat.blockSizeLong) / (1024 * 1024)
             if (availableMegabytes < 250) {
@@ -113,8 +117,9 @@ class VideoExportService : Service() {
             if (tempRoot.exists()) tempRoot.deleteRecursively()
             val wavDir = File(tempRoot, "wavs").apply { mkdirs() }
             val framesDir = File(tempRoot, "frames").apply { mkdirs() }
+            val sceneImagesDir = File(tempRoot, "scene_images").apply { mkdirs() }
 
-            // Etapa 3 & 4: Sintetizar um WAV por cena com voz Faber e analisar pausas RMS
+            // Sintetizar um WAV por cena com voz Faber e analisar pausas RMS
             val ttsEngine = PiperTtsEngine(applicationContext)
             val sceneAudioList = mutableListOf<SceneAudioData>()
             val totalScenes = script.scenes.size
@@ -122,7 +127,7 @@ class VideoExportService : Service() {
             for ((index, scene) in script.scenes.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 val sceneNum = index + 1
-                val progress = 10 + ((index.toFloat() / totalScenes) * 25).toInt()
+                val progress = 10 + ((index.toFloat() / totalScenes) * 20).toInt()
                 updatePhase("Gerando narração Faber cena $sceneNum de $totalScenes", progress)
 
                 val wavFile = File(wavDir, String.format("scene_%04d.wav", sceneNum))
@@ -137,20 +142,29 @@ class VideoExportService : Service() {
                 sceneAudioList.add(audioData.copy(sceneNumber = sceneNum))
             }
 
-            // Etapa 5: Concatenar os WAVs em uma narração completa via lista FFmpeg
+            // Buscar automaticamente uma imagem por cena (com fallback seguro para paleta se falhar/offline)
+            val sceneImageFiles: List<File?> = script.scenes.mapIndexed { index, scene ->
+                currentCoroutineContext().ensureActive()
+                val sceneNum = index + 1
+                val progress = 30 + (((index + 1).toFloat() / totalScenes) * 10).toInt()
+                updatePhase("Buscando imagem da cena $sceneNum de $totalScenes", progress)
+                val targetFile = File(sceneImagesDir, String.format("scene_%04d.jpg", sceneNum))
+                fetchSceneImageAutomatically(script.videoTitle, scene, aspect, targetFile)
+            }
+
+            // Concatenar os WAVs em uma narração completa via lista FFmpeg
             val concatListFile = File(tempRoot, "wav_list.txt")
             concatListFile.writeText(
-                sceneAudioList.joinToString("
-") { "file '${it.wavFile.absolutePath}'" }
+                sceneAudioList.joinToString("\n") { "file '${it.wavFile.absolutePath}'" }
             )
             val fullAudioWav = File(tempRoot, "full_narration.wav")
-            val concatSession = FFmpegKit.execute("-y -f concat -safe 0 -i "${concatListFile.absolutePath}" -c copy "${fullAudioWav.absolutePath}"")
+            val concatSession = FFmpegKit.execute("-y -f concat -safe 0 -i \"${concatListFile.absolutePath}\" -c copy \"${fullAudioWav.absolutePath}\"")
             if (!ReturnCode.isSuccess(concatSession.returnCode) || !fullAudioWav.exists()) {
                 failAt("Falha na síntese de voz", "Não foi possível concatenar os arquivos WAV das cenas.")
                 return
             }
 
-            // Etapa 6, 7 & 8: Renderizar frames a 4 FPS (um Bitmap por vez, liberando memória imediatamente)
+            // Renderizar frames a 4 FPS (um Bitmap por vez, liberando memória imediatamente)
             val frameRenderer = FrameRenderer(applicationContext)
             var globalFrameIndex = 1
 
@@ -158,14 +172,15 @@ class VideoExportService : Service() {
                 currentCoroutineContext().ensureActive()
                 val sceneNum = index + 1
                 val audioData = sceneAudioList[index]
+                val sceneImagePath = sceneImageFiles.getOrNull(index)?.absolutePath
                 val sceneFramesCount = audioData.mouthTimeline4Fps.size.coerceAtLeast(1)
 
-                val progress = 40 + ((index.toFloat() / totalScenes) * 35).toInt()
-                updatePhase("Renderizando avatar e legendas cena $sceneNum de $totalScenes", progress)
+                val progress = 42 + ((index.toFloat() / totalScenes) * 35).toInt()
+                updatePhase("Renderizando cenas e legendas $sceneNum de $totalScenes", progress)
 
                 for (f in 0 until sceneFramesCount) {
                     currentCoroutineContext().ensureActive()
-                    val localTime = f * 0.25 // 4 FPS
+                    val localTime = f * 0.25
                     val mouthState: MouthState = audioData.mouthTimeline4Fps.getOrElse(f) { MouthState.CLOSED }
                     val frameFile = File(framesDir, String.format("frame_%06d.jpg", globalFrameIndex++))
 
@@ -177,7 +192,8 @@ class VideoExportService : Service() {
                             sceneDuration = audioData.durationSeconds,
                             mouthState = mouthState,
                             aspect = aspect,
-                            outputFile = frameFile
+                            outputFile = frameFile,
+                            sceneImagePath = sceneImagePath
                         )
                     } catch (e: Exception) {
                         failAt("Falha ao criar frames", "Erro na cena $sceneNum: ${e.localizedMessage}")
@@ -186,17 +202,17 @@ class VideoExportService : Service() {
                 }
             }
 
-            // Etapa 9, 10, 11 & 12: Codificar vídeo H.264 + AAC 192k 44.1kHz estéreo + faststart + -shortest
+            // Codificar vídeo H.264 + AAC 192k 44.1kHz estéreo + faststart + -shortest
             updatePhase("Codificando vídeo", 80)
             val finalTempMp4 = File(tempRoot, "jornalforge_final.mp4")
             updatePhase("Adicionando áudio", 86)
 
             val ffmpegCmd = buildString {
-                append("-y -framerate 4 -i "${framesDir.absolutePath}/frame_%06d.jpg" ")
-                append("-i "${fullAudioWav.absolutePath}" ")
+                append("-y -framerate 4 -i \"${framesDir.absolutePath}/frame_%06d.jpg\" ")
+                append("-i \"${fullAudioWav.absolutePath}\" ")
                 append("-c:v libx264 -preset veryfast -pix_fmt yuv420p ")
                 append("-c:a aac -b:a 192k -ar 44100 -ac 2 ")
-                append("-movflags +faststart -shortest "${finalTempMp4.absolutePath}"")
+                append("-movflags +faststart -shortest \"${finalTempMp4.absolutePath}\"")
             }
 
             val encodeSession = FFmpegKit.execute(ffmpegCmd)
@@ -205,7 +221,6 @@ class VideoExportService : Service() {
                 return
             }
 
-            // Etapa 13: Salvar somente o MP4 final com áudio na Galeria via MediaStore
             updatePhase("Salvando na galeria", 94)
             val savedUri = saveMp4ToGallery(finalTempMp4, script.videoTitle)
             if (savedUri == null) {
@@ -213,11 +228,9 @@ class VideoExportService : Service() {
                 return
             }
 
-            // Etapa 14: Apagar todos os arquivos intermediários
             updatePhase("Limpeza dos arquivos temporários", 98)
             cleanupTempDir()
 
-            // Etapa 15: Concluir somente após o MP4 estar fechado na galeria
             updatePhase("Vídeo finalizado", 100)
             _statusFlow.value = ExportStatus.Completed(savedUri, "Movies/JornalForge")
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -227,6 +240,56 @@ class VideoExportService : Service() {
             cleanupTempDir()
         } catch (e: Exception) {
             failAt("Falha inesperada", e.localizedMessage ?: "Erro desconhecido")
+        }
+    }
+
+    private suspend fun fetchSceneImageAutomatically(
+        videoTitle: String,
+        scene: NormalizedScene,
+        aspect: VideoAspect,
+        targetFile: File
+    ): File? = withContext(Dispatchers.IO) {
+        val rawPrompt = scene.visualQuery.ifBlank {
+            ScriptParser.buildSceneVisualQuery(
+                videoTitle = videoTitle,
+                onScreenText = scene.onScreenText,
+                narration = scene.narration,
+                keywords = scene.keywords
+            )
+        }
+        val encoded = URLEncoder.encode(rawPrompt, "UTF-8")
+        val width = aspect.width.coerceAtMost(1280)
+        val height = aspect.height.coerceAtMost(1280)
+        val endpoint = "[https://image.pollinations.ai/prompt/$encoded?width=$width&height=$height&nologo=true](https://image.pollinations.ai/prompt/$encoded?width=$width&height=$height&nologo=true)"
+
+        var connection: HttpURLConnection? = null
+        try {
+            val url = URL(endpoint)
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000
+                readTimeout = 12000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "JornalForge-Android/1.0")
+            }
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                return@withContext null
+            }
+            connection.inputStream.use { input ->
+                FileOutputStream(targetFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            if (targetFile.exists() && targetFile.length() > 1024L) {
+                targetFile
+            } else {
+                targetFile.delete()
+                null
+            }
+        } catch (_: Exception) {
+            targetFile.delete()
+            null
+        } finally {
+            connection?.disconnect()
         }
     }
 
