@@ -16,7 +16,8 @@ data class NormalizedScene(
     val onScreenText: String,
     val textRate: String = "low",
     val lowerThird: String = "",
-    val keywords: List<String> = emptyList()
+    val keywords: List<String> = emptyList(),
+    val visualQuery: String = ""
 )
 
 enum class VideoAspect(val width: Int, val height: Int, val label: String) {
@@ -41,14 +42,12 @@ object ScriptParser {
                 return Result.failure(IllegalArgumentException("O JSON raiz deve ser um objeto { ... }."))
             }
 
-            // Buscar chave de título equivalente
             val videoTitle = titleKeys.firstNotNullOfOrNull { key ->
                 element[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             } ?: return Result.failure(
                 IllegalArgumentException("Título ausente. Use 'video_title', 'title', 'titulo', 'titulo_principal' ou 'headline'.")
             )
 
-            // Buscar lista de cenas equivalente e normalizar internamente para scenes
             val scenesArray = sceneKeys.firstNotNullOfOrNull { key ->
                 element[key]?.jsonArray
             } ?: return Result.failure(
@@ -66,8 +65,17 @@ object ScriptParser {
                         it.jsonPrimitive.contentOrNull?.trim()
                     } ?: emptyList()
 
-                    // Nota: 'imagem' é ignorado visualmente (apenas aceito no JSON para retrocompatibilidade)
-                    // Nota: 'emphasis' nunca é lido nem renderizado como camada separada para evitar duplicação
+                    val explicitVisualQuery = item["visual_query"]?.jsonPrimitive?.contentOrNull?.trim()
+                        ?: item["image_prompt"]?.jsonPrimitive?.contentOrNull?.trim()
+                        ?: ""
+
+                    val fallbackQuery = buildSceneVisualQuery(
+                        videoTitle = videoTitle,
+                        onScreenText = onScreen,
+                        narration = narration,
+                        keywords = keywords
+                    )
+
                     parsedScenes.add(
                         NormalizedScene(
                             sceneNumber = item["scene_number"]?.jsonPrimitive?.intOrNull ?: (index + 1),
@@ -76,7 +84,8 @@ object ScriptParser {
                             onScreenText = onScreen,
                             textRate = item["text_rate"]?.jsonPrimitive?.contentOrNull ?: "low",
                             lowerThird = item["lower_third"]?.jsonPrimitive?.contentOrNull ?: "",
-                            keywords = keywords
+                            keywords = keywords,
+                            visualQuery = explicitVisualQuery.ifBlank { fallbackQuery }
                         )
                     )
                 }
@@ -101,6 +110,22 @@ object ScriptParser {
         }
     }
 
+    fun buildSceneVisualQuery(
+        videoTitle: String,
+        onScreenText: String,
+        narration: String,
+        keywords: List<String>
+    ): String {
+        val kwPart = keywords.take(3).joinToString(" ")
+        val corePart = if (kwPart.isNotBlank()) "$kwPart $onScreenText" else "$onScreenText $videoTitle"
+        val cleanCore = corePart.replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .trim()
+            .split(Regex("\\s+"))
+            .take(8)
+            .joinToString(" ")
+        return "$cleanCore cinematic pixel art scene dramatic lighting no text"
+    }
+
     fun buildJournalisticPrompt(theme: String, durationMinutes: Int, sourceBase: String): String {
         val targetScenesMin = durationMinutes * 6
         val targetScenesMax = durationMinutes * 10
@@ -108,13 +133,8 @@ object ScriptParser {
 Atue como roteirista, repórter investigativo e editor de vídeos jornalísticos em português brasileiro. Produza um roteiro original, claro, responsável e baseado exclusivamente na fonte fornecida. Diferencie fatos, hipóteses e opiniões. Não invente dados, nomes, documentos ou citações. Estruture o vídeo como: gancho de curiosidade → promessa de bastidor → credibilidade contexto → tese → antecipação da objeção → desmonte com exemplos ou dados da fonte → explicação didática do mecanismo → revelação do verdadeiro interesse, somente quando sustentada pela fonte → posicionamento emocional responsável → ironia ou assinatura final. Use linguagem jornalística, investigativa, pausada e eloquente. Divida o conteúdo em cenas. Cada cena deve ter uma narração completa e natural para síntese de voz, texto curto na tela, taxa textual alta ou baixa e de 1 a 3 palavras-chave para destaque vermelho na legenda.
 
 DIRETRIZES VISUAIS DE PIXEL ART CINEMATOGRÁFICO (PARA CADA CENA):
-- Toda cena deve ser pensada para acompanhar uma ilustração em Pixel Art cinematográfico coerente com o assunto narrado naquele trecho (sem depender de apresentador/avatar).
-- Para cada cena, defina mentalmente (e deixe claro na escolha das palavras-chave e no campo "lower_third" ou contexto da cena, mantendo estritamente a estrutura JSON abaixo) as coordenadas visuais da imagem:
-  1. Assunto/ação principal coerente com a locução da cena;
-  2. Enquadramento e plano de câmera (ex.: plano aberto de cidade, close em painel/documento/veículo, ângulo baixo dramático);
-  3. Cenário e atmosfera (ex.: redação noturna, rodovia com neblina, centro financeiro, laboratório);
-  4. Iluminação e contraste cinematográfico (ex.: luz fria azulada, contraste dramático, neon contido) deixando espaço visual limpo para a legenda.
-- Nunca invente fatos ou dados que não estejam na fonte; a cena visual deve apenas ilustrar o tema e o sentido jornalístico do trecho.
+- Cada cena deve ter uma coordenada visual em "visual_query" descrevendo uma cena em Pixel Art cinematográfico coerente com o assunto narrado, sem personagem repórter, sem texto na imagem e com iluminação dramática de alto contraste.
+- Baseie "visual_query" apenas no assunto e na referência fornecida, sem inventar fatos ou dados inexistentes.
 
 Retorne somente JSON válido, sem Markdown e sem comentários fora do JSON.
 
@@ -134,8 +154,9 @@ ESTRUTURA JSON OBRIGATÓRIA:
       "narration": "Texto exato da locução, sem marcações técnicas.",
       "on_screen_text": "HEADLINE CURTA",
       "text_rate": "high",
-      "lower_third": "coordenada visual pixel art: [enquadramento + cenário + luz/ação] | contexto curto",
-      "keywords": ["PALAVRA-CHAVE"]
+      "lower_third": "frase de contexto opcional",
+      "keywords": ["PALAVRA-CHAVE"],
+      "visual_query": "coordenada visual em pixel art cinematográfico sem texto"
     }
   ]
 }
@@ -158,7 +179,8 @@ $sourceBase
                     onScreenText = "HOMOLOGAÇÃO DE SINCRONIA E MARGENS",
                     textRate = "high",
                     lowerThird = "Modo de Teste Curto (10s)",
-                    keywords = listOf("JornalForge", "pausas", "destaque")
+                    keywords = listOf("JornalForge", "pausas", "destaque"),
+                    visualQuery = "investigative newsroom pixel art dramatic lighting no text"
                 )
             )
         )
