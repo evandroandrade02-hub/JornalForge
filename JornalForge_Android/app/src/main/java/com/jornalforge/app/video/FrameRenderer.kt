@@ -45,6 +45,10 @@ class FrameRenderer(private val context: Context) {
         style = Paint.Style.FILL
     }
 
+    private val pixelBandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+
     private val textBackdropPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
@@ -109,6 +113,8 @@ class FrameRenderer(private val context: Context) {
         try {
             val safeDuration = sceneDuration.coerceAtLeast(0.1)
             val progress = (localTime / safeDuration).coerceIn(0.0, 1.0)
+            val frameStep = ((localTime * 4.0).toInt()).coerceAtLeast(0)
+            val stepPhase = frameStep % 3 // Ciclo de 3 passos inspirado na variação quadro a quadro
 
             val allWords = scene.narration.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
             val captionProgress = min(1.0, progress + 0.10)
@@ -140,13 +146,23 @@ class FrameRenderer(private val context: Context) {
             textBackdropPaint.color = palette.backdropColor
             captionKeywordPaint.color = palette.accentColor
             keywordHighlightPaint.color = Color.argb(
-                70,
+                if (stepPhase == 2) 95 else 68,
                 Color.red(palette.accentColor),
                 Color.green(palette.accentColor),
                 Color.blue(palette.accentColor)
             )
 
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+
+            // Faixas geométricas discretas em grade de pixel para dar profundidade sem depender de rede
+            drawSteppedPixelGridAccent(
+                canvas = canvas,
+                width = width,
+                height = height,
+                accentColor = palette.accentColor,
+                stepPhase = stepPhase,
+                sceneNumber = scene.sceneNumber
+            )
 
             if (!sceneImagePath.isNullOrBlank()) {
                 sceneBitmap = runCatching { BitmapFactory.decodeFile(sceneImagePath) }.getOrNull()
@@ -194,7 +210,8 @@ class FrameRenderer(private val context: Context) {
                     areaWidth = textAreaWidth,
                     topY = headlineY + 42f,
                     maxVisibleLines = 6,
-                    fontSize = 54f
+                    fontSize = 54f,
+                    stepPhase = stepPhase
                 )
             } else {
                 val textAreaLeft = safeMarginX
@@ -229,7 +246,8 @@ class FrameRenderer(private val context: Context) {
                     areaWidth = textAreaWidth,
                     topY = captionTop,
                     maxVisibleLines = 8,
-                    fontSize = 52f
+                    fontSize = 52f,
+                    stepPhase = stepPhase
                 )
             }
 
@@ -242,11 +260,37 @@ class FrameRenderer(private val context: Context) {
         }
     }
 
+    private fun drawSteppedPixelGridAccent(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        accentColor: Int,
+        stepPhase: Int,
+        sceneNumber: Int
+    ) {
+        val block = 24f
+        val shiftX = when (stepPhase) {
+            0 -> -block
+            1 -> 0f
+            else -> block
+        } + ((sceneNumber % 3) - 1) * block
+
+        pixelBandPaint.color = Color.argb(
+            if (stepPhase == 2) 34 else 20,
+            Color.red(accentColor),
+            Color.green(accentColor),
+            Color.blue(accentColor)
+        )
+
+        val baseY = height * 0.28f
+        canvas.drawRect(shiftX, baseY, shiftX + block * 5f, baseY + block, pixelBandPaint)
+        canvas.drawRect(width - block * 6f - shiftX, baseY + block * 4f, width - shiftX, baseY + block * 5f, pixelBandPaint)
+    }
+
     private fun resolveConsistentPalette(
         scene: NormalizedScene,
         isAttentionSegment: Boolean
     ): ColorPalette {
-        // Cena 1, 2, 3... alternam em ciclo fixo; cenas de destaque ("high") avançam 1 passo de forma previsível
         val sceneIndex = ((scene.sceneNumber.coerceAtLeast(1) - 1) / 2) % colorPalettes.size
         val highlightShift = if (isAttentionSegment && scene.textRate.equals("high", ignoreCase = true)) 1 else 0
         return colorPalettes[(sceneIndex + highlightShift) % colorPalettes.size]
@@ -323,7 +367,8 @@ class FrameRenderer(private val context: Context) {
         areaWidth: Float,
         topY: Float,
         maxVisibleLines: Int,
-        fontSize: Float
+        fontSize: Float,
+        stepPhase: Int
     ) {
         if (visibleWords.isEmpty()) return
 
@@ -372,11 +417,12 @@ class FrameRenderer(private val context: Context) {
                 val wordWidth = captionNormalPaint.measureText(word)
 
                 if (isKeyword) {
+                    val pulsePad = if (stepPhase == 2) 9f else 7f
                     canvas.drawRoundRect(
                         RectF(
-                            wordX - 7f,
+                            wordX - pulsePad,
                             currentY - effectiveSize * 0.88f,
-                            wordX + wordWidth + 7f,
+                            wordX + wordWidth + pulsePad,
                             currentY + 11f
                         ),
                         12f,
