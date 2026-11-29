@@ -7,37 +7,32 @@ import com.jornalforge.app.model.NormalizedScene
 import com.jornalforge.app.model.VideoAspect
 import java.io.File
 import java.io.FileOutputStream
-import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sin
 
 class FrameRenderer(private val context: Context) {
 
+    // Sequência editorial fixa e previsível de alto contraste por cena
     private val colorPalettes = listOf(
         ColorPalette(
-            bgColor = Color.parseColor("#0D1B2A"),
-            accentColor = Color.parseColor("#FF3B30"),
+            bgColor = Color.parseColor("#0D1B2A"),      // Azul-marinho jornalístico (base)
+            accentColor = Color.parseColor("#FF3B30"),  // Vermelho vivo (destaque)
             backdropColor = Color.parseColor("#B8070D16")
         ),
         ColorPalette(
-            bgColor = Color.parseColor("#1D1128"),
-            accentColor = Color.parseColor("#00E5FF"),
-            backdropColor = Color.parseColor("#B80E0814")
+            bgColor = Color.parseColor("#101D2C"),      // Azul-ardósia profundo
+            accentColor = Color.parseColor("#00E5FF"),  // Ciano de contraste
+            backdropColor = Color.parseColor("#B8081018")
         ),
         ColorPalette(
-            bgColor = Color.parseColor("#0B231D"),
-            accentColor = Color.parseColor("#FFD60A"),
+            bgColor = Color.parseColor("#0B231D"),      // Verde-escuro editorial
+            accentColor = Color.parseColor("#FFD60A"),  // Amarelo ouro de destaque
             backdropColor = Color.parseColor("#B8061410")
         ),
         ColorPalette(
-            bgColor = Color.parseColor("#240F14"),
-            accentColor = Color.parseColor("#FF9F0A"),
+            bgColor = Color.parseColor("#240F14"),      // Vinho/bordô escuro
+            accentColor = Color.parseColor("#FF9F0A"),  // Laranja forte de destaque
             backdropColor = Color.parseColor("#B814080B")
-        ),
-        ColorPalette(
-            bgColor = Color.parseColor("#101D2C"),
-            accentColor = Color.parseColor("#30D158"),
-            backdropColor = Color.parseColor("#B8081018")
         )
     )
 
@@ -46,7 +41,7 @@ class FrameRenderer(private val context: Context) {
     }
 
     private val overlayScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#9907090D")
+        color = Color.parseColor("#9E07090D")
         style = Paint.Style.FILL
     }
 
@@ -138,13 +133,14 @@ class FrameRenderer(private val context: Context) {
                 progress <= 0.22 ||
                 (progress in 0.45..0.68)
 
-            val palette = resolvePaletteForSegment(scene, progress, isAttentionSegment)
+            // Padrão previsível por número de cena (evita cores aleatórias por hash)
+            val palette = resolveConsistentPalette(scene, isAttentionSegment)
             bgPaint.color = palette.bgColor
             underlinePaint.color = palette.accentColor
             textBackdropPaint.color = palette.backdropColor
             captionKeywordPaint.color = palette.accentColor
             keywordHighlightPaint.color = Color.argb(
-                65,
+                70,
                 Color.red(palette.accentColor),
                 Color.green(palette.accentColor),
                 Color.blue(palette.accentColor)
@@ -244,6 +240,16 @@ class FrameRenderer(private val context: Context) {
             sceneBitmap?.recycle()
             bitmap.recycle()
         }
+    }
+
+    private fun resolveConsistentPalette(
+        scene: NormalizedScene,
+        isAttentionSegment: Boolean
+    ): ColorPalette {
+        // Cena 1, 2, 3... alternam em ciclo fixo; cenas de destaque ("high") avançam 1 passo de forma previsível
+        val sceneIndex = ((scene.sceneNumber.coerceAtLeast(1) - 1) / 2) % colorPalettes.size
+        val highlightShift = if (isAttentionSegment && scene.textRate.equals("high", ignoreCase = true)) 1 else 0
+        return colorPalettes[(sceneIndex + highlightShift) % colorPalettes.size]
     }
 
     private fun drawTopTitle(
@@ -416,21 +422,6 @@ class FrameRenderer(private val context: Context) {
         val top = (screenHeight - drawH) / 2f
 
         canvas.drawBitmap(topicBitmap, null, RectF(left, top, left + drawW, top + drawH), smoothBitmapPaint)
-    }
-
-    private fun resolvePaletteForSegment(
-        scene: NormalizedScene,
-        progress: Double,
-        isAttentionSegment: Boolean
-    ): ColorPalette {
-        val baseIndex = abs((scene.onScreenText + scene.narration).hashCode()) % colorPalettes.size
-        val phaseStep = when {
-            isAttentionSegment && progress > 0.5 -> 2
-            isAttentionSegment -> 1
-            progress > 0.65 -> 1
-            else -> 0
-        }
-        return colorPalettes[(baseIndex + phaseStep) % colorPalettes.size]
     }
 
     private fun wrapWordsIntoLines(text: String, paint: Paint, maxWidth: Float): List<String> {
