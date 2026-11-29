@@ -1,369 +1,456 @@
-package com.jornalforge.app.service
+package com.jornalforge.app.video
 
-import android.app.*
-import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.os.IBinder
-import android.os.StatFs
-import android.provider.MediaStore
-import androidx.core.app.NotificationCompat
-import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.ReturnCode
+import android.graphics.*
 import com.jornalforge.app.audio.MouthState
-import com.jornalforge.app.audio.PiperTtsEngine
-import com.jornalforge.app.audio.SceneAudioData
 import com.jornalforge.app.model.NormalizedScene
-import com.jornalforge.app.model.NormalizedScript
-import com.jornalforge.app.model.ScriptParser
 import com.jornalforge.app.model.VideoAspect
-import com.jornalforge.app.video.FrameRenderer
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.sin
 
-sealed class ExportStatus {
-    object Idle : ExportStatus()
-    data class Running(val phase: String, val progressPercent: Int) : ExportStatus()
-    data class Completed(val galleryUri: Uri, val displayPath: String) : ExportStatus()
-    data class Failed(val exactPhase: String, val details: String) : ExportStatus()
-}
+class FrameRenderer(private val context: Context) {
 
-class VideoExportService : Service() {
+    private val colorPalettes = listOf(
+        ColorPalette(
+            bgColor = Color.parseColor("#0D1B2A"),
+            accentColor = Color.parseColor("#FF3B30"),
+            backdropColor = Color.parseColor("#B8070D16")
+        ),
+        ColorPalette(
+            bgColor = Color.parseColor("#1D1128"),
+            accentColor = Color.parseColor("#00E5FF"),
+            backdropColor = Color.parseColor("#B80E0814")
+        ),
+        ColorPalette(
+            bgColor = Color.parseColor("#0B231D"),
+            accentColor = Color.parseColor("#FFD60A"),
+            backdropColor = Color.parseColor("#B8061410")
+        ),
+        ColorPalette(
+            bgColor = Color.parseColor("#240F14"),
+            accentColor = Color.parseColor("#FF9F0A"),
+            backdropColor = Color.parseColor("#B814080B")
+        ),
+        ColorPalette(
+            bgColor = Color.parseColor("#101D2C"),
+            accentColor = Color.parseColor("#30D158"),
+            backdropColor = Color.parseColor("#B8081018")
+        )
+    )
 
-    companion object {
-        private val _statusFlow = MutableStateFlow<ExportStatus>(ExportStatus.Idle)
-        val statusFlow: StateFlow<ExportStatus> = _statusFlow
-
-        const val ACTION_START = "com.jornalforge.app.START_EXPORT"
-        const val ACTION_CANCEL = "com.jornalforge.app.CANCEL_EXPORT"
-        const val EXTRA_JSON = "extra_json"
-        const val EXTRA_ASPECT = "extra_aspect"
-        const val EXTRA_RMS_THRESHOLD = "extra_rms"
-        const val EXTRA_QUICK_TEST = "extra_quick_test"
-        private const val CHANNEL_ID = "jornalforge_export_channel"
-        private const val NOTIF_ID = 1001
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
 
-    private val serviceJob = SupervisorJob()
-    private val serviceScope = CoroutineScope(Dispatchers.Default + serviceJob)
-    private var currentJob: Job? = null
-
-    override fun onCreate() {
-        super.onCreate()
-        createNotificationChannel()
+    private val overlayScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#9907090D")
+        style = Paint.Style.FILL
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_CANCEL -> {
-                FFmpegKit.cancel()
-                currentJob?.cancel()
-                cleanupTempDir()
-                _statusFlow.value = ExportStatus.Failed("Exportação cancelada pelo usuário", "Arquivos temporários removidos.")
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
-            ACTION_START -> {
-                val rawJson = intent.getStringExtra(EXTRA_JSON) ?: ""
-                val aspectName = intent.getStringExtra(EXTRA_ASPECT) ?: VideoAspect.HORIZONTAL_16_9.name
-                val rmsThreshold = intent.getDoubleExtra(EXTRA_RMS_THRESHOLD, PiperTtsEngine.DEFAULT_RMS_THRESHOLD)
-                val isQuickTest = intent.getBooleanExtra(EXTRA_QUICK_TEST, false)
-                val aspect = VideoAspect.valueOf(aspectName)
-
-                startForeground(NOTIF_ID, buildNotification("Preparando roteiro", 0))
-                currentJob = serviceScope.launch {
-                    runPipeline(rawJson, aspect, rmsThreshold, isQuickTest)
-                }
-            }
-        }
-        return START_NOT_STICKY
+    private val textBackdropPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
 
-    private suspend fun runPipeline(
-        rawJson: String,
-        aspect: VideoAspect,
-        rmsThreshold: Double,
-        isQuickTest: Boolean
-    ) {
-        val tempRoot = File(cacheDir, "jornalforge_job")
-        try {
-            updatePhase("Preparando roteiro", 5)
-            val script: NormalizedScript = if (isQuickTest) {
-                ScriptParser.getQuickTestScript()
-            } else {
-                ScriptParser.validateAndNormalize(rawJson).getOrElse { err ->
-                    failAt("Falha na validação do roteiro", err.localizedMessage ?: "JSON inválido")
-                    return
-                }
-            }
-
-            val stat = StatFs(cacheDir.absolutePath)
-            val availableMegabytes = (stat.availableBlocksLong * stat.blockSizeLong) / (1024 * 1024)
-            if (availableMegabytes < 250) {
-                failAt("Falta de espaço no armazenamento", "Espaço disponível insuficiente ($availableMegabytes MB). Necessário mínimo de 250 MB.")
-                return
-            }
-
-            if (tempRoot.exists()) tempRoot.deleteRecursively()
-            val wavDir = File(tempRoot, "wavs").apply { mkdirs() }
-            val framesDir = File(tempRoot, "frames").apply { mkdirs() }
-            val sceneImagesDir = File(tempRoot, "scene_images").apply { mkdirs() }
-
-            // Sintetizar um WAV por cena com voz Faber e analisar pausas RMS
-            val ttsEngine = PiperTtsEngine(applicationContext)
-            val sceneAudioList = mutableListOf<SceneAudioData>()
-            val totalScenes = script.scenes.size
-
-            for ((index, scene) in script.scenes.withIndex()) {
-                currentCoroutineContext().ensureActive()
-                val sceneNum = index + 1
-                val progress = 10 + ((index.toFloat() / totalScenes) * 20).toInt()
-                updatePhase("Gerando narração Faber cena $sceneNum de $totalScenes", progress)
-
-                val wavFile = File(wavDir, String.format("scene_%04d.wav", sceneNum))
-                val audioData = try {
-                    ttsEngine.synthesizeSceneToWav(scene.narration, wavFile, rmsThreshold)
-                } catch (e: Exception) {
-                    failAt("Falha na síntese de voz", "Cena $sceneNum: ${e.localizedMessage}")
-                    return
-                }
-
-                updatePhase("Analisando pausas da voz", progress + 2)
-                sceneAudioList.add(audioData.copy(sceneNumber = sceneNum))
-            }
-
-            // Buscar automaticamente uma imagem por cena (com fallback seguro para paleta se falhar/offline)
-            val sceneImageFiles: List<File?> = script.scenes.mapIndexed { index, scene ->
-                currentCoroutineContext().ensureActive()
-                val sceneNum = index + 1
-                val progress = 30 + (((index + 1).toFloat() / totalScenes) * 10).toInt()
-                updatePhase("Buscando imagem da cena $sceneNum de $totalScenes", progress)
-                val targetFile = File(sceneImagesDir, String.format("scene_%04d.jpg", sceneNum))
-                fetchSceneImageAutomatically(script.videoTitle, scene, aspect, targetFile)
-            }
-
-            // Concatenar os WAVs em uma narração completa via lista FFmpeg
-            val concatListFile = File(tempRoot, "wav_list.txt")
-            concatListFile.writeText(
-                sceneAudioList.joinToString("\n") { "file '${it.wavFile.absolutePath}'" }
-            )
-            val fullAudioWav = File(tempRoot, "full_narration.wav")
-            val concatSession = FFmpegKit.execute("-y -f concat -safe 0 -i \"${concatListFile.absolutePath}\" -c copy \"${fullAudioWav.absolutePath}\"")
-            if (!ReturnCode.isSuccess(concatSession.returnCode) || !fullAudioWav.exists()) {
-                failAt("Falha na síntese de voz", "Não foi possível concatenar os arquivos WAV das cenas.")
-                return
-            }
-
-            // Renderizar frames a 4 FPS (um Bitmap por vez, liberando memória imediatamente)
-            val frameRenderer = FrameRenderer(applicationContext)
-            var globalFrameIndex = 1
-
-            for ((index, scene) in script.scenes.withIndex()) {
-                currentCoroutineContext().ensureActive()
-                val sceneNum = index + 1
-                val audioData = sceneAudioList[index]
-                val sceneImagePath = sceneImageFiles.getOrNull(index)?.absolutePath
-                val sceneFramesCount = audioData.mouthTimeline4Fps.size.coerceAtLeast(1)
-
-                val progress = 42 + ((index.toFloat() / totalScenes) * 35).toInt()
-                updatePhase("Renderizando cenas e legendas $sceneNum de $totalScenes", progress)
-
-                for (f in 0 until sceneFramesCount) {
-                    currentCoroutineContext().ensureActive()
-                    val localTime = f * 0.25
-                    val mouthState: MouthState = audioData.mouthTimeline4Fps.getOrElse(f) { MouthState.CLOSED }
-                    val frameFile = File(framesDir, String.format("frame_%06d.jpg", globalFrameIndex++))
-
-                    try {
-                        frameRenderer.renderAndSaveFrame(
-                            videoTitle = script.videoTitle,
-                            scene = scene,
-                            localTime = localTime,
-                            sceneDuration = audioData.durationSeconds,
-                            mouthState = mouthState,
-                            aspect = aspect,
-                            outputFile = frameFile,
-                            sceneImagePath = sceneImagePath
-                        )
-                    } catch (e: Exception) {
-                        failAt("Falha ao criar frames", "Erro na cena $sceneNum: ${e.localizedMessage}")
-                        return
-                    }
-                }
-            }
-
-            // Codificar vídeo H.264 + AAC 192k 44.1kHz estéreo + faststart + -shortest
-            updatePhase("Codificando vídeo", 80)
-            val finalTempMp4 = File(tempRoot, "jornalforge_final.mp4")
-            updatePhase("Adicionando áudio", 86)
-
-            val ffmpegCmd = buildString {
-                append("-y -framerate 4 -i \"${framesDir.absolutePath}/frame_%06d.jpg\" ")
-                append("-i \"${fullAudioWav.absolutePath}\" ")
-                append("-c:v libx264 -preset veryfast -pix_fmt yuv420p ")
-                append("-c:a aac -b:a 192k -ar 44100 -ac 2 ")
-                append("-movflags +faststart -shortest \"${finalTempMp4.absolutePath}\"")
-            }
-
-            val encodeSession = FFmpegKit.execute(ffmpegCmd)
-            if (!ReturnCode.isSuccess(encodeSession.returnCode) || !finalTempMp4.exists() || finalTempMp4.length() == 0L) {
-                failAt("Falha no FFmpeg", encodeSession.failStackTrace ?: "Erro na codificação H.264/AAC.")
-                return
-            }
-
-            updatePhase("Salvando na galeria", 94)
-            val savedUri = saveMp4ToGallery(finalTempMp4, script.videoTitle)
-            if (savedUri == null) {
-                failAt("Falha ao salvar na galeria", "Não foi possível gravar o arquivo MP4 no MediaStore.")
-                return
-            }
-
-            updatePhase("Limpeza dos arquivos temporários", 98)
-            cleanupTempDir()
-
-            updatePhase("Vídeo finalizado", 100)
-            _statusFlow.value = ExportStatus.Completed(savedUri, "Movies/JornalForge")
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-
-        } catch (e: CancellationException) {
-            cleanupTempDir()
-        } catch (e: Exception) {
-            failAt("Falha inesperada", e.localizedMessage ?: "Erro desconhecido")
-        }
+    private val keywordHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
 
-    private suspend fun fetchSceneImageAutomatically(
+    private val underlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+
+    private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+        setShadowLayer(10f, 0f, 3f, Color.parseColor("#F2000000"))
+    }
+
+    private val headlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        setShadowLayer(8f, 0f, 3f, Color.parseColor("#F2000000"))
+    }
+
+    private val captionNormalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FFFFFF")
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        setShadowLayer(7f, 0f, 2f, Color.parseColor("#F5000000"))
+    }
+
+    private val captionKeywordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        setShadowLayer(8f, 0f, 2f, Color.parseColor("#F5000000"))
+    }
+
+    private val smoothBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    private data class ColorPalette(
+        val bgColor: Int,
+        val accentColor: Int,
+        val backdropColor: Int
+    )
+
+    fun renderAndSaveFrame(
         videoTitle: String,
         scene: NormalizedScene,
+        localTime: Double,
+        sceneDuration: Double,
+        mouthState: MouthState,
         aspect: VideoAspect,
-        targetFile: File
-    ): File? = withContext(Dispatchers.IO) {
-        val rawPrompt = scene.visualQuery.ifBlank {
-            ScriptParser.buildSceneVisualQuery(
-                videoTitle = videoTitle,
-                onScreenText = scene.onScreenText,
-                narration = scene.narration,
-                keywords = scene.keywords
-            )
-        }
-        val encoded = URLEncoder.encode(rawPrompt, "UTF-8")
-        val width = aspect.width.coerceAtMost(1280)
-        val height = aspect.height.coerceAtMost(1280)
-        val endpoint = "[https://image.pollinations.ai/prompt/$encoded?width=$width&height=$height&nologo=true](https://image.pollinations.ai/prompt/$encoded?width=$width&height=$height&nologo=true)"
+        outputFile: File,
+        sceneImagePath: String? = null
+    ) {
+        val width = aspect.width
+        val height = aspect.height
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        var sceneBitmap: Bitmap? = null
 
-        var connection: HttpURLConnection? = null
         try {
-            val url = URL(endpoint)
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 12000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "JornalForge-Android/1.0")
+            val safeDuration = sceneDuration.coerceAtLeast(0.1)
+            val progress = (localTime / safeDuration).coerceIn(0.0, 1.0)
+
+            val allWords = scene.narration.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val captionProgress = min(1.0, progress + 0.10)
+            val revealedCount = if (allWords.isEmpty()) 0 else {
+                (allWords.size * captionProgress).toInt().coerceIn(1, allWords.size)
             }
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                return@withContext null
-            }
-            connection.inputStream.use { input ->
-                FileOutputStream(targetFile).use { output ->
-                    input.copyTo(output)
+            val visibleWords = if (allWords.isEmpty()) emptyList() else allWords.subList(0, revealedCount)
+
+            val normalizedKeywords = scene.keywords
+                .map { cleanPunctuation(it).lowercase() }
+                .filter { it.isNotEmpty() }
+
+            val hasKeywordInCurrentStretch = visibleWords.any { word ->
+                val cleaned = cleanPunctuation(word).lowercase()
+                normalizedKeywords.any { kw ->
+                    cleaned == kw || (kw.length > 3 && cleaned.contains(kw))
                 }
             }
-            if (targetFile.exists() && targetFile.length() > 1024L) {
-                targetFile
+
+            val isAttentionSegment = hasKeywordInCurrentStretch ||
+                scene.textRate.equals("high", ignoreCase = true) ||
+                progress <= 0.22 ||
+                (progress in 0.45..0.68)
+
+            val palette = resolvePaletteForSegment(scene, progress, isAttentionSegment)
+            bgPaint.color = palette.bgColor
+            underlinePaint.color = palette.accentColor
+            textBackdropPaint.color = palette.backdropColor
+            captionKeywordPaint.color = palette.accentColor
+            keywordHighlightPaint.color = Color.argb(
+                65,
+                Color.red(palette.accentColor),
+                Color.green(palette.accentColor),
+                Color.blue(palette.accentColor)
+            )
+
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+
+            if (!sceneImagePath.isNullOrBlank()) {
+                sceneBitmap = runCatching { BitmapFactory.decodeFile(sceneImagePath) }.getOrNull()
+                if (sceneBitmap != null) {
+                    drawTopicBackground(canvas, sceneBitmap, width, height, localTime)
+                    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), overlayScrimPaint)
+                }
+            }
+
+            val safeMarginX = width * 0.025f
+            val safeMarginY = height * 0.025f
+            val safeWidth = width * 0.95f
+
+            val titleBottomY = drawTopTitle(canvas, videoTitle, width, height, safeMarginY, safeWidth)
+
+            if (aspect == VideoAspect.HORIZONTAL_16_9) {
+                val textAreaWidth = safeWidth * 0.86f
+                val centeredLeft = safeMarginX + ((safeWidth - textAreaWidth) / 2f)
+
+                drawTextBackdrop(
+                    canvas = canvas,
+                    left = centeredLeft - 18f,
+                    top = titleBottomY + 12f,
+                    right = centeredLeft + textAreaWidth + 18f,
+                    bottom = height - safeMarginY
+                )
+
+                val headlineY = drawHeadline(
+                    canvas = canvas,
+                    text = scene.onScreenText,
+                    textRate = scene.textRate,
+                    isAttentionSegment = isAttentionSegment,
+                    areaLeft = centeredLeft,
+                    areaWidth = textAreaWidth,
+                    topY = titleBottomY + 38f,
+                    centerHorizontal = true
+                )
+
+                drawProgressiveCaption(
+                    canvas = canvas,
+                    visibleWords = visibleWords,
+                    normalizedKeywords = normalizedKeywords,
+                    isAttentionSegment = isAttentionSegment,
+                    areaLeft = centeredLeft,
+                    areaWidth = textAreaWidth,
+                    topY = headlineY + 42f,
+                    maxVisibleLines = 6,
+                    fontSize = 54f
+                )
             } else {
-                targetFile.delete()
-                null
+                val textAreaLeft = safeMarginX
+                val textAreaWidth = safeWidth
+
+                val headlineY = drawHeadline(
+                    canvas = canvas,
+                    text = scene.onScreenText,
+                    textRate = scene.textRate,
+                    isAttentionSegment = isAttentionSegment,
+                    areaLeft = textAreaLeft,
+                    areaWidth = textAreaWidth,
+                    topY = titleBottomY + 34f,
+                    centerHorizontal = true
+                )
+
+                val captionTop = maxOf(headlineY + 32f, height * 0.44f)
+                drawTextBackdrop(
+                    canvas = canvas,
+                    left = textAreaLeft - 14f,
+                    top = captionTop - 10f,
+                    right = textAreaLeft + textAreaWidth + 14f,
+                    bottom = height - safeMarginY
+                )
+
+                drawProgressiveCaption(
+                    canvas = canvas,
+                    visibleWords = visibleWords,
+                    normalizedKeywords = normalizedKeywords,
+                    isAttentionSegment = isAttentionSegment,
+                    areaLeft = textAreaLeft,
+                    areaWidth = textAreaWidth,
+                    topY = captionTop,
+                    maxVisibleLines = 8,
+                    fontSize = 52f
+                )
             }
-        } catch (_: Exception) {
-            targetFile.delete()
-            null
+
+            FileOutputStream(outputFile).use { fos ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+            }
         } finally {
-            connection?.disconnect()
+            sceneBitmap?.recycle()
+            bitmap.recycle()
         }
     }
 
-    private fun saveMp4ToGallery(sourceMp4: File, title: String): Uri? {
-        return try {
-            val cleanTitle = title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(40)
-            val fileName = "JornalForge_${cleanTitle}_${System.currentTimeMillis()}.mp4"
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/JornalForge")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
+    private fun drawTopTitle(
+        canvas: Canvas,
+        title: String,
+        screenWidth: Int,
+        screenHeight: Int,
+        safeMarginY: Float,
+        safeWidth: Float
+    ): Float {
+        var fontSize = if (screenWidth > screenHeight) 62f else 56f
+        titlePaint.textSize = fontSize
+        var lines = wrapWordsIntoLines(title.uppercase(), titlePaint, safeWidth)
+
+        while (lines.size > 2 && fontSize > 30f) {
+            fontSize -= 2f
+            titlePaint.textSize = fontSize
+            lines = wrapWordsIntoLines(title.uppercase(), titlePaint, safeWidth)
+        }
+
+        val centerX = screenWidth / 2f
+        var currentY = safeMarginY + fontSize + 12f
+        var maxLineW = 0f
+
+        for (line in lines) {
+            canvas.drawText(line, centerX, currentY, titlePaint)
+            val w = titlePaint.measureText(line)
+            if (w > maxLineW) maxLineW = w
+            currentY += fontSize * 1.22f
+        }
+
+        val underlineTop = currentY - (fontSize * 0.72f)
+        val halfW = (maxLineW / 2f).coerceAtLeast(220f)
+        canvas.drawRect(centerX - halfW, underlineTop, centerX + halfW, underlineTop + 8f, underlinePaint)
+
+        return underlineTop + 22f
+    }
+
+    private fun drawHeadline(
+        canvas: Canvas,
+        text: String,
+        textRate: String,
+        isAttentionSegment: Boolean,
+        areaLeft: Float,
+        areaWidth: Float,
+        topY: Float,
+        centerHorizontal: Boolean
+    ): Float {
+        val boost = if (isAttentionSegment) 5f else 0f
+        val baseSize = (if (textRate.equals("high", ignoreCase = true)) 58f else 48f) + boost
+        headlinePaint.textSize = baseSize
+        headlinePaint.textAlign = if (centerHorizontal) Paint.Align.CENTER else Paint.Align.LEFT
+
+        val lines = wrapWordsIntoLines(text.uppercase(), headlinePaint, areaWidth)
+        var currentY = topY + baseSize
+        val drawX = if (centerHorizontal) areaLeft + (areaWidth / 2f) else areaLeft
+
+        for (line in lines) {
+            canvas.drawText(line, drawX, currentY, headlinePaint)
+            currentY += baseSize * 1.22f
+        }
+        return currentY
+    }
+
+    private fun drawProgressiveCaption(
+        canvas: Canvas,
+        visibleWords: List<String>,
+        normalizedKeywords: List<String>,
+        isAttentionSegment: Boolean,
+        areaLeft: Float,
+        areaWidth: Float,
+        topY: Float,
+        maxVisibleLines: Int,
+        fontSize: Float
+    ) {
+        if (visibleWords.isEmpty()) return
+
+        val effectiveSize = if (isAttentionSegment) fontSize + 3f else fontSize
+        captionNormalPaint.textSize = effectiveSize
+        captionKeywordPaint.textSize = effectiveSize
+        val spaceWidth = captionNormalPaint.measureText(" ")
+
+        val lines = mutableListOf<MutableList<String>>()
+        var currentLine = mutableListOf<String>()
+        var currentLineWidth = 0f
+
+        for (word in visibleWords) {
+            val wordWidth = captionNormalPaint.measureText(word)
+            val addedWidth = if (currentLine.isEmpty()) wordWidth else spaceWidth + wordWidth
+            if (currentLine.isNotEmpty() && currentLineWidth + addedWidth > areaWidth) {
+                lines.add(currentLine)
+                currentLine = mutableListOf(word)
+                currentLineWidth = wordWidth
+            } else {
+                currentLine.add(word)
+                currentLineWidth += addedWidth
             }
+        }
+        if (currentLine.isNotEmpty()) {
+            lines.add(currentLine)
+        }
 
-            val resolver = applicationContext.contentResolver
-            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val itemUri = resolver.insert(collection, values) ?: return null
+        val slidingWindowLines = if (lines.size > maxVisibleLines) {
+            lines.subList(lines.size - maxVisibleLines, lines.size)
+        } else {
+            lines
+        }
 
-            resolver.openOutputStream(itemUri)?.use { outStream ->
-                FileInputStream(sourceMp4).use { inStream ->
-                    inStream.copyTo(outStream)
+        var currentY = topY + effectiveSize
+        for (lineWords in slidingWindowLines) {
+            val lineString = lineWords.joinToString(" ")
+            val totalLineWidth = captionNormalPaint.measureText(lineString)
+            var wordX = areaLeft + ((areaWidth - totalLineWidth) / 2f).coerceAtLeast(0f)
+
+            for (word in lineWords) {
+                val cleanedWord = cleanPunctuation(word).lowercase()
+                val isKeyword = normalizedKeywords.any { kw ->
+                    cleanedWord == kw || (kw.length > 3 && cleanedWord.contains(kw))
                 }
+                val wordWidth = captionNormalPaint.measureText(word)
+
+                if (isKeyword) {
+                    canvas.drawRoundRect(
+                        RectF(
+                            wordX - 7f,
+                            currentY - effectiveSize * 0.88f,
+                            wordX + wordWidth + 7f,
+                            currentY + 11f
+                        ),
+                        12f,
+                        12f,
+                        keywordHighlightPaint
+                    )
+                }
+
+                val paintToUse = if (isKeyword) captionKeywordPaint else captionNormalPaint
+                canvas.drawText(word, wordX, currentY, paintToUse)
+                wordX += wordWidth + spaceWidth
             }
-
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(itemUri, values, null, null)
-            itemUri
-        } catch (e: Exception) {
-            null
+            currentY += effectiveSize * 1.32f
         }
     }
 
-    private fun cleanupTempDir() {
-        try {
-            val tempRoot = File(cacheDir, "jornalforge_job")
-            if (tempRoot.exists()) tempRoot.deleteRecursively()
-        } catch (_: Exception) {}
+    private fun drawTextBackdrop(
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float
+    ) {
+        if (right <= left || bottom <= top) return
+        canvas.drawRoundRect(RectF(left, top, right, bottom), 20f, 20f, textBackdropPaint)
     }
 
-    private fun updatePhase(phase: String, percent: Int) {
-        _statusFlow.value = ExportStatus.Running(phase, percent)
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID, buildNotification(phase, percent))
+    private fun drawTopicBackground(
+        canvas: Canvas,
+        topicBitmap: Bitmap,
+        screenWidth: Int,
+        screenHeight: Int,
+        localTime: Double
+    ) {
+        val scale = maxOf(
+            screenWidth.toFloat() / topicBitmap.width.toFloat(),
+            screenHeight.toFloat() / topicBitmap.height.toFloat()
+        ) * (1.03f + 0.02f * sin(localTime * 0.8).toFloat())
+
+        val drawW = topicBitmap.width * scale
+        val drawH = topicBitmap.height * scale
+        val left = (screenWidth - drawW) / 2f
+        val top = (screenHeight - drawH) / 2f
+
+        canvas.drawBitmap(topicBitmap, null, RectF(left, top, left + drawW, top + drawH), smoothBitmapPaint)
     }
 
-    private fun failAt(exactPhase: String, details: String) {
-        cleanupTempDir()
-        _statusFlow.value = ExportStatus.Failed(exactPhase, details)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-    }
-
-    private fun buildNotification(phase: String, percent: Int): Notification {
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("JornalForge • Produção de Vídeo")
-            .setContentText("$phase ($percent%)")
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setOngoing(true)
-            .setProgress(100, percent, false)
-            .build()
-    }
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Exportação JornalForge",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(channel)
+    private fun resolvePaletteForSegment(
+        scene: NormalizedScene,
+        progress: Double,
+        isAttentionSegment: Boolean
+    ): ColorPalette {
+        val baseIndex = abs((scene.onScreenText + scene.narration).hashCode()) % colorPalettes.size
+        val phaseStep = when {
+            isAttentionSegment && progress > 0.5 -> 2
+            isAttentionSegment -> 1
+            progress > 0.65 -> 1
+            else -> 0
         }
+        return colorPalettes[(baseIndex + phaseStep) % colorPalettes.size]
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    private fun wrapWordsIntoLines(text: String, paint: Paint, maxWidth: Float): List<String> {
+        val words = text.trim().split(Regex("\\s+"))
+        val lines = mutableListOf<String>()
+        var currentLine = ""
+        for (word in words) {
+            val testLine = if (currentLine.isEmpty()) word else "$currentLine $word"
+            if (paint.measureText(testLine) <= maxWidth) {
+                currentLine = testLine
+            } else {
+                if (currentLine.isNotEmpty()) lines.add(currentLine)
+                currentLine = word
+            }
+        }
+        if (currentLine.isNotEmpty()) lines.add(currentLine)
+        return lines
+    }
+
+    private fun cleanPunctuation(input: String): String {
+        return input.replace(Regex("[^\\p{L}\\p{N}]"), "")
+    }
 }
