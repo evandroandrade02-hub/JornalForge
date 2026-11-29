@@ -105,7 +105,18 @@ object ScriptParser {
         val targetScenesMin = durationMinutes * 6
         val targetScenesMax = durationMinutes * 10
         return """
-Atue como roteirista, repórter investigativo e editor de vídeos jornalísticos em português brasileiro. Produza um roteiro original, claro, responsável e baseado exclusivamente na fonte fornecida. Diferencie fatos, hipóteses e opiniões. Não invente dados, nomes, documentos ou citações. Estruture o vídeo como: gancho de curiosidade → promessa de bastidor → credibilidade contexto → tese → antecipação da objeção → desmonte com exemplos ou dados da fonte → explicação didática do mecanismo → revelação do verdadeiro interesse, somente quando sustentada pela fonte → posicionamento emocional responsável → ironia ou assinatura final. Use linguagem jornalística, investigativa, pausada e eloquente. Divida o conteúdo em cenas. Cada cena deve ter uma narração completa e natural para síntese de voz, texto curto na tela, taxa textual alta ou baixa e de 1 a 3 palavras-chave para destaque vermelho na legenda. Retorne somente JSON válido, sem Markdown e sem comentários fora do JSON.
+Atue como roteirista, repórter investigativo e editor de vídeos jornalísticos em português brasileiro. Produza um roteiro original, claro, responsável e baseado exclusivamente na fonte fornecida. Diferencie fatos, hipóteses e opiniões. Não invente dados, nomes, documentos ou citações. Estruture o vídeo como: gancho de curiosidade → promessa de bastidor → credibilidade contexto → tese → antecipação da objeção → desmonte com exemplos ou dados da fonte → explicação didática do mecanismo → revelação do verdadeiro interesse, somente quando sustentada pela fonte → posicionamento emocional responsável → ironia ou assinatura final. Use linguagem jornalística, investigativa, pausada e eloquente. Divida o conteúdo em cenas. Cada cena deve ter uma narração completa e natural para síntese de voz, texto curto na tela, taxa textual alta ou baixa e de 1 a 3 palavras-chave para destaque vermelho na legenda.
+
+DIRETRIZES VISUAIS DE PIXEL ART CINEMATOGRÁFICO (PARA CADA CENA):
+- Toda cena deve ser pensada para acompanhar uma ilustração em Pixel Art cinematográfico coerente com o assunto narrado naquele trecho (sem depender de apresentador/avatar).
+- Para cada cena, defina mentalmente (e deixe claro na escolha das palavras-chave e no campo "lower_third" ou contexto da cena, mantendo estritamente a estrutura JSON abaixo) as coordenadas visuais da imagem:
+  1. Assunto/ação principal coerente com a locução da cena;
+  2. Enquadramento e plano de câmera (ex.: plano aberto de cidade, close em painel/documento/veículo, ângulo baixo dramático);
+  3. Cenário e atmosfera (ex.: redação noturna, rodovia com neblina, centro financeiro, laboratório);
+  4. Iluminação e contraste cinematográfico (ex.: luz fria azulada, contraste dramático, neon contido) deixando espaço visual limpo para a legenda.
+- Nunca invente fatos ou dados que não estejam na fonte; a cena visual deve apenas ilustrar o tema e o sentido jornalístico do trecho.
+
+Retorne somente JSON válido, sem Markdown e sem comentários fora do JSON.
 
 PARÂMETROS DA REPORTAGEM:
 - Tema principal: $theme
@@ -123,7 +134,7 @@ ESTRUTURA JSON OBRIGATÓRIA:
       "narration": "Texto exato da locução, sem marcações técnicas.",
       "on_screen_text": "HEADLINE CURTA",
       "text_rate": "high",
-      "lower_third": "frase de contexto opcional",
+      "lower_third": "coordenada visual pixel art: [enquadramento + cenário + luz/ação] | contexto curto",
       "keywords": ["PALAVRA-CHAVE"]
     }
   ]
