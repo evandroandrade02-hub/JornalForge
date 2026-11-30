@@ -1,6 +1,8 @@
 name: Gerar APK JornalForge
 
 on:
+  pull_request:
+    branches: [ "main", "master" ]
   push:
     branches: [ "main", "master" ]
   workflow_dispatch:
@@ -15,6 +17,19 @@ jobs:
     steps:
       - name: Baixar Codigo
         uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar dependencias do gerador Pixel Art
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pillow
+
+      - name: Gerar cenas Pixel Art para o APK
+        run: python3 scripts/generate_pixel_scenes.py
 
       - name: Configurar Java 17
         uses: actions/setup-java@v4
