@@ -128,7 +128,7 @@ object ScriptParser {
             .split(Regex("\\s+"))
             .take(8)
             .joinToString(" ")
-        return "$cleanCore cinematic pixel art scene dramatic lighting no text"
+        return "$cleanCore low poly 3d nintendo 64 style distance fog dramatic lighting no text"
     }
 
     fun buildJournalisticPrompt(theme: String, durationMinutes: Int, sourceBase: String): String {
@@ -137,8 +137,8 @@ object ScriptParser {
         return """
 Atue como roteirista, repórter investigativo e editor de vídeos jornalísticos em português brasileiro. Produza um roteiro original, claro, responsável e baseado exclusivamente na fonte fornecida. Diferencie fatos, hipóteses e opiniões. Não invente dados, nomes, documentos ou citações. Estruture o vídeo como: gancho de curiosidade → promessa de bastidor → credibilidade contexto → tese → antecipação da objeção → desmonte com exemplos ou dados da fonte → explicação didática do mecanismo → revelação do verdadeiro interesse, somente quando sustentada pela fonte → posicionamento emocional responsável → ironia ou assinatura final. Use linguagem jornalística, investigativa, pausada e eloquente. Divida o conteúdo em cenas. Cada cena deve ter uma narração completa e natural para síntese de voz, texto curto na tela, taxa textual alta ou baixa e de 1 a 3 palavras-chave para destaque vermelho na legenda.
 
-DIRETRIZES DE CENA VISUAL (PIXEL ART):
-- Preencha "keywords" com palavras-chave concretas do assunto da cena e "lower_third" com uma descrição curta e objetiva do cenário/elemento visual da cena (ex.: prédio, trem, arco-íris, economia/mercado, tecnologia/dados, carro/rodovia ou alerta/investigação), sem inventar fatos fora da fonte.
+DIRETRIZES DE CENA VISUAL (N64 3D REALISTA):
+- Preencha "keywords" com palavras-chave concretas do assunto da cena e "lower_third" com uma descrição curta e objetiva do cenário/elemento visual 3D da cena (ex.: prédio, trem, arco-íris, economia/mercado, tecnologia/dados, carro/rodovia ou alerta/investigação), com estética 3D retrô Nintendo 64 realista, perspectiva e névoa atmosférica, sem inventar fatos fora da fonte.
 
 Retorne somente JSON válido, sem Markdown e sem comentários fora do JSON.
 
@@ -183,7 +183,7 @@ $sourceBase
                     textRate = "high",
                     lowerThird = "Modo de Teste Curto (10s)",
                     keywords = listOf("JornalForge", "pausas", "destaque"),
-                    visualQuery = "investigative newsroom pixel art dramatic lighting no text"
+                    visualQuery = "investigative newsroom low poly 3d nintendo 64 style distance fog no text"
                 )
             )
         )
