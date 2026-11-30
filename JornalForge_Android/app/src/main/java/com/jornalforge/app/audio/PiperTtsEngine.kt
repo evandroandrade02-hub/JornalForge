@@ -15,7 +15,7 @@ import java.util.Locale
 import kotlin.math.sqrt
 
 enum class MouthState {
-    CLOSED, OPEN, O_SHAPE
+    CLOSED, OPEN, A_SHAPE, E_SHAPE, I_SHAPE, O_SHAPE
 }
 
 data class SceneAudioData(
@@ -173,10 +173,14 @@ class PiperTtsEngine(private val context: Context) {
             } else {
                 speechCounter++
                 // Alternância suave entre boca aberta e formato O durante a fala
-                val state = if (speechCounter % 3 == 0 || rms > rmsThreshold * 2.4) {
-                    MouthState.O_SHAPE
-                } else {
-                    MouthState.OPEN
+                // Ciclo visual aproximado de visemas enquanto há voz.
+                // A análise de energia detecta fala/pausa; não pretende identificar fonemas exatos.
+                val state = when {
+                    rms > rmsThreshold * 2.4 -> MouthState.A_SHAPE
+                    speechCounter % 4 == 0 -> MouthState.O_SHAPE
+                    speechCounter % 4 == 1 -> MouthState.E_SHAPE
+                    speechCounter % 4 == 2 -> MouthState.I_SHAPE
+                    else -> MouthState.OPEN
                 }
                 states.add(state)
             }
