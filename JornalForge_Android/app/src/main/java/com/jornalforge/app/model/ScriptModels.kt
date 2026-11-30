@@ -122,13 +122,19 @@ object ScriptParser {
         keywords: List<String>
     ): String {
         val kwPart = keywords.take(3).joinToString(" ")
-        val corePart = if (kwPart.isNotBlank()) "$kwPart $onScreenText" else "$onScreenText $videoTitle"
+        val corePart = listOf(videoTitle, onScreenText, kwPart, narration.take(260))
+            .filter { it.isNotBlank() }
+            .joinToString(". ")
         val cleanCore = corePart.replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
             .trim()
             .split(Regex("\\s+"))
-            .take(8)
+            .take(48)
             .joinToString(" ")
-        return "$cleanCore low poly 3d nintendo 64 style distance fog dramatic lighting no text"
+        return "Cinematic 2D anime illustration, richly detailed hand-painted background, expressive natural human characters, " +
+            "a specific scene that clearly depicts this narrated moment: $cleanCore. " +
+            "Show the concrete action, people, objects and location described; do not use unrelated stock imagery or abstract filler. " +
+            "Cinematic composition, layered foreground midground and background, atmospheric depth, nuanced warm lighting and shadows, " +
+            "beautiful environmental storytelling, consistent character design, subtle film still aesthetic, no text, no letters, no logo, no watermark"
     }
 
     fun buildJournalisticPrompt(theme: String, durationMinutes: Int, sourceBase: String): String {
@@ -137,8 +143,14 @@ object ScriptParser {
         return """
 Atue como roteirista, repórter investigativo e editor de vídeos jornalísticos em português brasileiro. Produza um roteiro original, claro, responsável e baseado exclusivamente na fonte fornecida. Diferencie fatos, hipóteses e opiniões. Não invente dados, nomes, documentos ou citações. Estruture o vídeo como: gancho de curiosidade → promessa de bastidor → credibilidade contexto → tese → antecipação da objeção → desmonte com exemplos ou dados da fonte → explicação didática do mecanismo → revelação do verdadeiro interesse, somente quando sustentada pela fonte → posicionamento emocional responsável → ironia ou assinatura final. Use linguagem jornalística, investigativa, pausada e eloquente. Divida o conteúdo em cenas. Cada cena deve ter uma narração completa e natural para síntese de voz, texto curto na tela, taxa textual alta ou baixa e de 1 a 3 palavras-chave para destaque vermelho na legenda.
 
-DIRETRIZES DE CENA VISUAL (N64 3D REALISTA):
-- Preencha "keywords" com palavras-chave concretas do assunto da cena e "lower_third" com uma descrição curta e objetiva do cenário/elemento visual 3D da cena (ex.: prédio, trem, arco-íris, economia/mercado, tecnologia/dados, carro/rodovia ou alerta/investigação), com estética 3D retrô Nintendo 64 realista, perspectiva e névoa atmosférica, sem inventar fatos fora da fonte.
+DIRETRIZES DE CENA VISUAL (ILUSTRAÇÃO 2D CINEMATOGRÁFICA):
+- Cada cena deve mostrar visualmente o acontecimento, a situação ou o conceito específico que está sendo narrado naquele trecho. Não repita imagens genéricas e não escolha elementos apenas porque pertencem ao mesmo tema amplo.
+- Preencha "keywords" com 1 a 3 elementos concretos citados ou sustentados pela fonte.
+- Preencha "lower_third" com uma descrição visual objetiva da ação, personagem, objeto e ambiente da cena, sem acrescentar fatos.
+- Inclua "visual_query" em cada cena: descreva em inglês simples a imagem exata a gerar, usando o contexto da narração, ação visível, cenário, personagens/objetos relevantes e enquadramento.
+- Estética obrigatória: cinematic 2D anime illustration, detailed hand-painted backgrounds, expressive characters, cinematic lighting, layered depth, natural colors, atmospheric perspective, polished animated-film still. Sem texto, letras, logotipos ou marcas d'água.
+- Mantenha continuidade visual de personagens, roupas, objetos e locais entre cenas consecutivas quando a narrativa indicar que são a mesma pessoa ou situação.
+- Para temas abstratos, represente uma situação humana concreta que explique o conceito, sem inventar acontecimentos específicos ou apresentar metáforas como fatos.
 
 Retorne somente JSON válido, sem Markdown e sem comentários fora do JSON.
 
@@ -158,8 +170,9 @@ ESTRUTURA JSON OBRIGATÓRIA:
       "narration": "Texto exato da locução, sem marcações técnicas.",
       "on_screen_text": "HEADLINE CURTA",
       "text_rate": "high",
-      "lower_third": "descrição curta do elemento visual da cena",
-      "keywords": ["PALAVRA-CHAVE"]
+      "lower_third": "descrição curta da ação e do cenário",
+      "keywords": ["ELEMENTO CONCRETO"],
+      "visual_query": "Cinematic 2D anime illustration of the exact action and setting described in this scene, detailed hand-painted background, expressive characters, cinematic lighting, no text"
     }
   ]
 }
