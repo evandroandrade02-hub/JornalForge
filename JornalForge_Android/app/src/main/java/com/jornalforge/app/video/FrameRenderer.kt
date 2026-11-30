@@ -1,839 +1,283 @@
-package com.jornalforge.app.video
-
-import android.content.Context
-import android.graphics.*
-import com.jornalforge.app.audio.MouthState
-import com.jornalforge.app.model.NormalizedScene
-import com.jornalforge.app.model.VideoAspect
-import java.io.File
-import java.io.FileOutputStream
-import kotlin.math.cos
-import kotlin.math.min
-import kotlin.math.sin
-
-class FrameRenderer(private val context: Context) {
-
-    // Sequência editorial fixa e previsível de alto contraste por cena
-    private val colorPalettes = listOf(
-        ColorPalette(
-            bgColor = Color.parseColor("#0D1B2A"),      // Azul-marinho jornalístico
-            accentColor = Color.parseColor("#FF3B30"),  // Vermelho vivo de destaque
-            backdropColor = Color.parseColor("#CC070D16")
-        ),
-        ColorPalette(
-            bgColor = Color.parseColor("#101D2C"),      // Azul-ardósia profundo
-            accentColor = Color.parseColor("#00E5FF"),  // Ciano de contraste
-            backdropColor = Color.parseColor("#CC081018")
-        ),
-        ColorPalette(
-            bgColor = Color.parseColor("#0B231D"),      // Verde-escuro editorial
-            accentColor = Color.parseColor("#FFD60A"),  // Amarelo ouro de destaque
-            backdropColor = Color.parseColor("#CC061410")
-        ),
-        ColorPalette(
-            bgColor = Color.parseColor("#240F14"),      // Vinho/bordô escuro
-            accentColor = Color.parseColor("#FF9F0A"),  // Laranja forte de destaque
-            backdropColor = Color.parseColor("#CC14080B")
-        )
-    )
-
-    private enum class PixelSubject {
-        BUILDING,
-        RAINBOW,
-        TRAIN,
-        ECONOMY,
-        TECH,
-        ROAD_VEHICLE,
-        ALERT_INVESTIGATION,
-        GENERIC_SCENE
-    }
-
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-
-    private val pixelPaint = Paint().apply {
-        isAntiAlias = false
-        style = Paint.Style.FILL
-    }
-
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 4f
-    }
-
-    private val textBackdropPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-
-    private val keywordHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-
-    private val underlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-
-    private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        textAlign = Paint.Align.CENTER
-        setShadowLayer(10f, 0f, 3f, Color.parseColor("#F2000000"))
-    }
-
-    private val headlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        setShadowLayer(8f, 0f, 3f, Color.parseColor("#F2000000"))
-    }
-
-    private val captionNormalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FFFFFF")
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        setShadowLayer(7f, 0f, 2f, Color.parseColor("#F5000000"))
-    }
-
-    private val captionKeywordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        setShadowLayer(8f, 0f, 2f, Color.parseColor("#F5000000"))
-    }
-
-    private val smoothBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-    private data class ColorPalette(
-        val bgColor: Int,
-        val accentColor: Int,
-        val backdropColor: Int
-    )
-
-    fun renderAndSaveFrame(
-        videoTitle: String,
-        scene: NormalizedScene,
-        localTime: Double,
-        sceneDuration: Double,
-        mouthState: MouthState,
-        aspect: VideoAspect,
-        outputFile: File,
-        sceneImagePath: String? = null
-    ) {
-        val width = aspect.width
-        val height = aspect.height
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        var sceneBitmap: Bitmap? = null
-
-        try {
-            val safeDuration = sceneDuration.coerceAtLeast(0.1)
-            val progress = (localTime / safeDuration).coerceIn(0.0, 1.0)
-            val frameStep = ((localTime * 4.0).toInt()).coerceAtLeast(0)
-            val stepPhase = frameStep % 3
-
-            val allWords = scene.narration.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-            val captionProgress = min(1.0, progress + 0.10)
-            val revealedCount = if (allWords.isEmpty()) 0 else {
-                (allWords.size * captionProgress).toInt().coerceIn(1, allWords.size)
-            }
-            val visibleWords = if (allWords.isEmpty()) emptyList() else allWords.subList(0, revealedCount)
-
-            val normalizedKeywords = scene.keywords
-                .map { cleanPunctuation(it).lowercase() }
-                .filter { it.isNotEmpty() }
-
-            val hasKeywordInCurrentStretch = visibleWords.any { word ->
-                val cleaned = cleanPunctuation(word).lowercase()
-                normalizedKeywords.any { kw ->
-                    cleaned == kw || (kw.length > 3 && cleaned.contains(kw))
-                }
-            }
-
-            val isAttentionSegment = hasKeywordInCurrentStretch ||
-                scene.textRate.equals("high", ignoreCase = true) ||
-                progress <= 0.22 ||
-                (progress in 0.45..0.68)
-
-            val palette = resolveConsistentPalette(scene, isAttentionSegment)
-            bgPaint.color = palette.bgColor
-            underlinePaint.color = palette.accentColor
-            textBackdropPaint.color = palette.backdropColor
-            captionKeywordPaint.color = palette.accentColor
-            borderPaint.color = palette.accentColor
-            keywordHighlightPaint.color = Color.argb(
-                if (stepPhase == 2) 95 else 70,
-                Color.red(palette.accentColor),
-                Color.green(palette.accentColor),
-                Color.blue(palette.accentColor)
-            )
-
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
-
-            val safeMarginX = width * 0.025f
-            val safeMarginY = height * 0.025f
-            val safeWidth = width * 0.95f
-
-            val titleBottomY = drawTopTitle(canvas, videoTitle, width, height, safeMarginY, safeWidth)
-            val subject = resolvePixelSubject(scene)
-
-            if (!sceneImagePath.isNullOrBlank()) {
-                sceneBitmap = runCatching { BitmapFactory.decodeFile(sceneImagePath) }.getOrNull()
-            }
-
-            if (aspect == VideoAspect.HORIZONTAL_16_9) {
-                val contentTop = titleBottomY + 14f
-                val contentBottom = height - safeMarginY
-                val gap = 24f
-
-                val textLeft = safeMarginX
-                val textWidth = safeWidth * 0.56f
-                val artLeft = textLeft + textWidth + gap
-                val artWidth = (safeMarginX + safeWidth) - artLeft
-
-                drawTextBackdrop(
-                    canvas = canvas,
-                    left = textLeft,
-                    top = contentTop,
-                    right = textLeft + textWidth,
-                    bottom = contentBottom
-                )
-
-                val headlineY = drawHeadline(
-                    canvas = canvas,
-                    text = scene.onScreenText,
-                    textRate = scene.textRate,
-                    isAttentionSegment = isAttentionSegment,
-                    areaLeft = textLeft + 22f,
-                    areaWidth = textWidth - 44f,
-                    topY = contentTop + 18f,
-                    centerHorizontal = false
-                )
-
-                drawProgressiveCaption(
-                    canvas = canvas,
-                    visibleWords = visibleWords,
-                    normalizedKeywords = normalizedKeywords,
-                    isAttentionSegment = isAttentionSegment,
-                    areaLeft = textLeft + 22f,
-                    areaWidth = textWidth - 44f,
-                    topY = headlineY + 28f,
-                    maxVisibleLines = 6,
-                    fontSize = 50f,
-                    stepPhase = stepPhase,
-                    centerLines = false
-                )
-
-                drawSplitPixelArtPanel(
-                    canvas = canvas,
-                    rect = RectF(artLeft, contentTop, artLeft + artWidth, contentBottom),
-                    subject = subject,
-                    palette = palette,
-                    stepPhase = stepPhase,
-                    localTime = localTime,
-                    customBitmap = sceneBitmap
-                )
-            } else {
-                val contentTop = titleBottomY + 12f
-                val contentBottom = height - safeMarginY
-                val artHeight = (contentBottom - contentTop) * 0.36f
-                val artRect = RectF(
-                    safeMarginX,
-                    contentTop,
-                    safeMarginX + safeWidth,
-                    contentTop + artHeight
-                )
-
-                drawSplitPixelArtPanel(
-                    canvas = canvas,
-                    rect = artRect,
-                    subject = subject,
-                    palette = palette,
-                    stepPhase = stepPhase,
-                    localTime = localTime,
-                    customBitmap = sceneBitmap
-                )
-
-                val textTop = artRect.bottom + 16f
-                drawTextBackdrop(
-                    canvas = canvas,
-                    left = safeMarginX,
-                    top = textTop,
-                    right = safeMarginX + safeWidth,
-                    bottom = contentBottom
-                )
-
-                val headlineY = drawHeadline(
-                    canvas = canvas,
-                    text = scene.onScreenText,
-                    textRate = scene.textRate,
-                    isAttentionSegment = isAttentionSegment,
-                    areaLeft = safeMarginX + 18f,
-                    areaWidth = safeWidth - 36f,
-                    topY = textTop + 14f,
-                    centerHorizontal = true
-                )
-
-                drawProgressiveCaption(
-                    canvas = canvas,
-                    visibleWords = visibleWords,
-                    normalizedKeywords = normalizedKeywords,
-                    isAttentionSegment = isAttentionSegment,
-                    areaLeft = safeMarginX + 18f,
-                    areaWidth = safeWidth - 36f,
-                    topY = headlineY + 22f,
-                    maxVisibleLines = 6,
-                    fontSize = 48f,
-                    stepPhase = stepPhase,
-                    centerLines = true
-                )
-            }
-
-            FileOutputStream(outputFile).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)
-            }
-        } finally {
-            sceneBitmap?.recycle()
-            bitmap.recycle()
-        }
-    }
-
-    private fun resolvePixelSubject(scene: NormalizedScene): PixelSubject {
-        // Prioriza palavras-chave, manchete e contexto da cena antes da narração completa
-        val highPriorityText = (
-            scene.keywords.joinToString(" ") + " " +
-                scene.onScreenText + " " +
-                scene.lowerThird
-            ).lowercase()
-        val fullSceneText = "$highPriorityText ${scene.narration.lowercase()}"
-
-        fun matchesAny(source: String, terms: List<String>): Boolean {
-            return terms.any { term -> source.contains(term) }
-        }
-
-        val orderedChecks: List<Pair<PixelSubject, List<String>>> = listOf(
-            PixelSubject.RAINBOW to listOf(
-                "arco iris", "arco-íris", "arco-iris", "arco íris", "rainbow", "ceu", "céu", "chuva", "nuvem", "nuvens"
-            ),
-            PixelSubject.TRAIN to listOf(
-                "trem", "trens", "metro", "metrô", "ferrovia", "trilho", "trilhos", "locomotiva", "vagao", "vagão", "estacao", "estação"
-            ),
-            PixelSubject.BUILDING to listOf(
-                "predio", "prédio", "predios", "prédios", "edificio", "edifício", "torre", "apartamento", "construcao", "construção", "obra"
-            ),
-            PixelSubject.ECONOMY to listOf(
-                "dinheiro", "mercado", "bolsa", "juros", "economia", "preço", "preco", "finanças", "financas", "lucro", "imposto", "inflação", "inflacao", "banco", "moeda", "dólar", "dolar", "real"
-            ),
-            PixelSubject.TECH to listOf(
-                "tecnologia", "ia", "inteligência", "inteligencia", "sistema", "digital", "dados", "servidor", "rede", "algoritmo", "software", "código", "codigo", "internet", "robô", "robo"
-            ),
-            PixelSubject.ROAD_VEHICLE to listOf(
-                "carro", "carros", "rodovia", "estrada", "trânsito", "transito", "motor", "veículo", "veiculo", "caminhão", "caminhao", "moto", "pista", "velocidade", "pedágio", "pedagio"
-            ),
-            PixelSubject.ALERT_INVESTIGATION to listOf(
-                "investigação", "investigacao", "alerta", "denúncia", "denuncia", "risco", "fraude", "escândalo", "escandalo", "segredo", "bastidor", "urgente", "falha", "problema"
-            )
-        )
-
-        for ((subject, terms) in orderedChecks) {
-            if (matchesAny(highPriorityText, terms)) return subject
-        }
-        for ((subject, terms) in orderedChecks) {
-            if (matchesAny(fullSceneText, terms)) return subject
-        }
-        return PixelSubject.GENERIC_SCENE
-    }
-
-    private fun drawSplitPixelArtPanel(
-        canvas: Canvas,
-        rect: RectF,
-        subject: PixelSubject,
-        palette: ColorPalette,
-        stepPhase: Int,
-        localTime: Double,
-        customBitmap: Bitmap?
-    ) {
-        if (rect.width() <= 20f || rect.height() <= 20f) return
-
-        canvas.save()
-        canvas.clipRect(rect)
-
-        if (customBitmap != null) {
-            val scale = maxOf(rect.width() / customBitmap.width, rect.height() / customBitmap.height) *
-                (1.02f + 0.015f * sin(localTime * 0.8).toFloat())
-            val drawW = customBitmap.width * scale
-            val drawH = customBitmap.height * scale
-            val left = rect.centerX() - drawW / 2f
-            val top = rect.centerY() - drawH / 2f
-            canvas.drawBitmap(customBitmap, null, RectF(left, top, left + drawW, top + drawH), smoothBitmapPaint)
-        } else {
-            when (subject) {
-                PixelSubject.BUILDING -> drawPixelBuildingScene(canvas, rect, stepPhase, palette.accentColor)
-                PixelSubject.RAINBOW -> drawPixelRainbowScene(canvas, rect, stepPhase)
-                PixelSubject.TRAIN -> drawPixelTrainScene(canvas, rect, stepPhase, palette.accentColor)
-                PixelSubject.ECONOMY -> drawPixelEconomyScene(canvas, rect, stepPhase, palette.accentColor)
-                PixelSubject.TECH -> drawPixelTechScene(canvas, rect, stepPhase, palette.accentColor)
-                PixelSubject.ROAD_VEHICLE -> drawPixelRoadScene(canvas, rect, stepPhase, palette.accentColor)
-                PixelSubject.ALERT_INVESTIGATION -> drawPixelAlertScene(canvas, rect, stepPhase, palette.accentColor)
-                PixelSubject.GENERIC_SCENE -> drawPixelCityScene(canvas, rect, stepPhase, palette.accentColor)
-            }
-        }
-
-        canvas.drawRect(rect, borderPaint)
-        canvas.restore()
-    }
-
-    private fun drawPixelBuildingScene(canvas: Canvas, rect: RectF, stepPhase: Int, accentColor: Int) {
-        val px = 16f
-        pixelPaint.color = Color.parseColor("#0B1320")
-        canvas.drawRect(rect, pixelPaint)
-
-        pixelPaint.color = Color.parseColor("#F8FAFC")
-        val starBlink = if (stepPhase == 1) 0f else px
-        canvas.drawRect(rect.left + px * 3f + starBlink, rect.top + px * 2f, rect.left + px * 4f + starBlink, rect.top + px * 3f, pixelPaint)
-        canvas.drawRect(rect.right - px * 5f, rect.top + px * 3f - starBlink * 0.5f, rect.right - px * 4f, rect.top + px * 4f - starBlink * 0.5f, pixelPaint)
-
-        val bLeft = rect.centerX() - px * 6f
-        val bRight = rect.centerX() + px * 6f
-        val bTop = rect.top + px * 4f
-        val bBottom = rect.bottom - px * 2f
-
-        pixelPaint.color = Color.parseColor("#1E293B")
-        canvas.drawRect(bLeft, bTop, bRight, bBottom, pixelPaint)
-
-        pixelPaint.color = accentColor
-        canvas.drawRect(bLeft, bTop, bLeft + px, bBottom, pixelPaint)
-
-        var y = bTop + px * 2f
-        var row = 0
-        while (y + px * 2f < bBottom - px) {
-            var x = bLeft + px * 2.5f
-            var col = 0
-            while (x + px * 1.5f < bRight - px) {
-                val lit = ((row + col + stepPhase) % 3) != 0
-                pixelPaint.color = if (lit) Color.parseColor("#FDE047") else Color.parseColor("#0F172A")
-                canvas.drawRect(x, y, x + px * 1.4f, y + px * 1.4f, pixelPaint)
-                x += px * 2.4f
-                col++
-            }
-            y += px * 2.6f
-            row++
-        }
-
-        pixelPaint.color = Color.parseColor("#334155")
-        canvas.drawRect(rect.left, bBottom, rect.right, rect.bottom, pixelPaint)
-    }
-
-    private fun drawPixelRainbowScene(canvas: Canvas, rect: RectF, stepPhase: Int) {
-        val px = 16f
-        pixelPaint.color = Color.parseColor("#102A43")
-        canvas.drawRect(rect, pixelPaint)
-
-        pixelPaint.color = Color.parseColor("#FBBF24")
-        canvas.drawRect(rect.right - px * 6f, rect.top + px * 2f, rect.right - px * 2f, rect.top + px * 6f, pixelPaint)
-
-        val rainbowColors = listOf(
-            Color.parseColor("#EF4444"),
-            Color.parseColor("#F97316"),
-            Color.parseColor("#FACC15"),
-            Color.parseColor("#22C55E"),
-            Color.parseColor("#38BDF8")
-        )
-
-        val archCenterX = rect.centerX()
-        val archBaseY = rect.bottom - px * 4f
-        val maxRadius = min(rect.width() * 0.42f, rect.height() * 0.65f)
-
-        rainbowColors.forEachIndexed { idx, color ->
-            val radius = maxRadius - (idx * px * 1.15f)
-            if (radius > px * 2f) {
-                pixelPaint.color = color
-                val steps = 22
-                for (i in 0..steps) {
-                    val t = i.toFloat() / steps.toFloat()
-                    val angle = Math.PI * t
-                    val rawX = archCenterX - (cos(angle).toFloat() * radius)
-                    val rawY = archBaseY - (sin(angle).toFloat() * radius) + (if (stepPhase == 1 && i % 2 == 0) -px * 0.4f else 0f)
-                    val snapX = (rawX / px).toInt() * px
-                    val snapY = (rawY / px).toInt() * px
-                    canvas.drawRect(snapX, snapY, snapX + px, snapY + px, pixelPaint)
-                }
-            }
-        }
-
-        val cloudShift = (stepPhase - 1) * px * 0.5f
-        pixelPaint.color = Color.parseColor("#E2E8F0")
-        canvas.drawRect(rect.left + px * 2f + cloudShift, archBaseY - px * 2f, rect.left + px * 8f + cloudShift, archBaseY + px, pixelPaint)
-        canvas.drawRect(rect.right - px * 8f - cloudShift, archBaseY - px * 2f, rect.right - px * 2f - cloudShift, archBaseY + px, pixelPaint)
-
-        pixelPaint.color = Color.parseColor("#14532D")
-        canvas.drawRect(rect.left, rect.bottom - px * 2.5f, rect.right, rect.bottom, pixelPaint)
-    }
-
-    private fun drawPixelTrainScene(canvas: Canvas, rect: RectF, stepPhase: Int, accentColor: Int) {
-        val px = 16f
-        pixelPaint.color = Color.parseColor("#0F172A")
-        canvas.drawRect(rect, pixelPaint)
-
-        val trackY = rect.bottom - px * 3.5f
-        val trainMoveX = (stepPhase - 1) * px * 1.8f
-
-        pixelPaint.color = Color.parseColor("#CBD5E1")
-        val smokeBaseX = rect.centerX() + px * 3.5f + trainMoveX
-        canvas.drawRect(smokeBaseX, trackY - px * 6.5f - stepPhase * px * 0.6f, smokeBaseX + px * 1.5f, trackY - px * 5f - stepPhase * px * 0.6f, pixelPaint)
-        canvas.drawRect(smokeBaseX + px * 1.5f, trackY - px * 8.5f - stepPhase * px * 0.8f, smokeBaseX + px * 3f, trackY - px * 7f - stepPhase * px * 0.8f, pixelPaint)
-
-        val bodyLeft = rect.centerX() - px * 6.5f + trainMoveX
-        val bodyRight = rect.centerX() + px * 5.5f + trainMoveX
-        val bodyTop = trackY - px * 4.2f
-        val bodyBottom = trackY - px * 1.0f
-
-        pixelPaint.color = accentColor
-        canvas.drawRect(bodyLeft, bodyTop, bodyRight, bodyBottom, pixelPaint)
-
-        pixelPaint.color = Color.parseColor("#1E293B")
-        canvas.drawRect(bodyLeft + px * 0.8f, bodyTop - px * 1.2f, bodyLeft + px * 3.2f, bodyTop, pixelPaint)
-
-        pixelPaint.color = Color.parseColor("#FEF08A")
-        for (w in 0..3) {
-            val wx = bodyLeft + px * 4.2f + (w * px * 2.2f)
-            canvas.drawRect(wx, bodyTop + px * 0.8f, wx + px * 1.3f, bodyTop + px * 1.9f, pixelPaint)
-        }
-
-        pixelPaint.color = Color.parseColor("#FFFBEB")
-        canvas.drawRect(bodyRight, bodyTop + px * 1.5f, bodyRight + px * 0.8f, bodyTop + px * 2.5f, pixelPaint)
-
-        pixelPaint.color = Color.parseColor("#94A3B8")
-        listOf(bodyLeft + px * 2f, bodyLeft + px * 6.5f, bodyLeft + px * 10.5f).forEach { wheelX ->
-            canvas.drawRect(wheelX, trackY - px * 1.1f, wheelX + px * 1.4f, trackY + px * 0.2f, pixelPaint)
-        }
-
-        pixelPaint.color = Color.parseColor("#64748B")
-        canvas.drawRect(rect.left, trackY + px * 0.3f, rect.right, trackY + px * 0.9f, pixelPaint)
-        pixelPaint.color = Color.parseColor("#334155")
-        canvas.drawRect(rect.left, trackY + px * 1.3f, rect.right, trackY + px * 1.8f, pixelPaint)
-    }
-
-    private fun drawPixelEconomyScene(canvas: Canvas, rect: RectF, stepPhase: Int, accentColor: Int) {
-        val px = 16f
-        pixelPaint.color = Color.parseColor("#0A192F")
-        canvas.drawRect(rect, pixelPaint)
-
-        val baseY = rect.bottom - px * 3f
-        val barHeights = listOf(3f, 5f, 4f, 7f, 6f + stepPhase * 0.6f)
-        val totalBars = barHeights.size
-        val barW = ((rect.width() - px * 6f) / (totalBars * 1.6f)).coerceAtLeast(px * 1.6f)
-        val startX = rect.left + px * 3f
-
-        barHeights.forEachIndexed { idx, h ->
-            val left = startX + idx * (barW * 1.6f)
-            val top = (baseY - h * px).coerceAtLeast(rect.top + px * 3f)
-            pixelPaint.color = if (idx == totalBars - 1) accentColor else Color.parseColor("#22C55E")
-            canvas.drawRect(left, top, left + barW, baseY, pixelPaint)
-        }
-
-        // Linha ascendente em pixels acima das barras
-        pixelPaint.color = Color.parseColor("#FACC15")
-        for (i in 0 until totalBars) {
-            val x = startX + i * (barW * 1.6f) + barW * 0.25f
-            val y = (baseY - (barHeights[i] + 1.8f) * px).coerceAtLeast(rect.top + px * 2f)
-            canvas.drawRect(x, y, x + px * 1.2f, y + px * 1.2f, pixelPaint)
-        }
-
-        pixelPaint.color = Color.parseColor("#334155")
-        canvas.drawRect(rect.left, baseY, rect.right, rect.bottom, pixelPaint)
-    }
-
-    private fun drawPixelTechScene(canvas: Canvas, rect: RectF, stepPhase: Int, accentColor: Int) {
-        val px = 16f
-        pixelPaint.color = Color.parseColor("#081221")
-        canvas.drawRect(rect, pixelPaint)
-
-        val cx = rect.centerX()
-        val cy = rect.centerY()
-
-        // Núcleo central em blocos de pixel
-        pixelPaint.color = Color.parseColor("#1E293B")
-        canvas.drawRect(cx - px * 4f, cy - px * 3f, cx + px * 4f, cy + px * 3f, pixelPaint)
-
-        pixelPaint.color = accentColor
-        val corePad = if (stepPhase == 1) px * 1.5f else px * 2f
-        canvas.drawRect(cx - corePad, cy - corePad, cx + corePad, cy + corePad, pixelPaint)
-
-        // Trilhas/nós conectados ao núcleo
-        pixelPaint.color = Color.parseColor("#38BDF8")
-        val nodeShift = (stepPhase - 1) * px * 0.6f
-        canvas.drawRect(rect.left + px * 2f, cy - px * 0.5f + nodeShift, cx - px * 4f, cy + px * 0.5f + nodeShift, pixelPaint)
-        canvas.drawRect(cx + px * 4f, cy - px * 0.5f - nodeShift, rect.right - px * 2f, cy + px * 0.5f - nodeShift, pixelPaint)
-        canvas.drawRect(cx - px * 0.5f, rect.top + px * 2f, cx + px * 0.5f, cy - px * 3f, pixelPaint)
-        canvas.drawRect(cx - px * 0.5f, cy + px * 3f, cx + px * 0.5f, rect.bottom - px * 2f, pixelPaint)
-    }
-
-    private fun drawPixelRoadScene(canvas: Canvas, rect: RectF, stepPhase: Int, accentColor: Int) {
-        val px = 16f
-        pixelPaint.color = Color.parseColor("#0F172A")
-        canvas.drawRect(rect, pixelPaint)
-
-        val roadTop = rect.top + (rect.height() * 0.45f)
-        pixelPaint.color = Color.parseColor("#1E293B")
-        canvas.drawRect(rect.left, roadTop, rect.right, rect.bottom, pixelPaint)
-
-        // Faixa tracejada da pista movendo-se em passos
-        pixelPaint.color = Color.parseColor("#FACC15")
-        val dashShift = (stepPhase - 1) * px * 2f
-        var dx = rect.left + px + dashShift
-        val dashY = roadTop + (rect.height() - roadTop) * 0.48f
-        while (dx < rect.right - px * 2f) {
-            canvas.drawRect(dx, dashY, dx + px * 2.5f, dashY + px * 0.7f, pixelPaint)
-            dx += px * 4.5f
-        }
-
-        // Veículo estilizado em pixel art na pista
-        val carMove = (stepPhase - 1) * px * 1.5f
-        val carW = px * 7f
-        val carH = px * 3f
-        val carLeft = rect.centerX() - carW / 2f + carMove
-        val carTop = roadTop - px * 1.2f
-
-        pixelPaint.color = accentColor
-        canvas.drawRect(carLeft, carTop, carLeft + carW, carTop + carH, pixelPaint)
-        pixelPaint.color = Color.parseColor("#38BDF8")
-        canvas.drawRect(carLeft + px * 1.5f, carTop - px * 1.3f, carLeft + carW - px * 1.5f, carTop, pixelPaint)
-        pixelPaint.color = Color.parseColor("#FFFBEB")
-        canvas.drawRect(carLeft + carW, carTop + px * 1.2f, carLeft + carW + px * 0.8f, carTop + px * 2.2f, pixelPaint)
-    }
-
-    private fun drawPixelAlertScene(canvas: Canvas, rect: RectF, stepPhase: Int, accentColor: Int) {
-        val px = 16f
-        pixelPaint.color = Color.parseColor("#1C0B0E")
-        canvas.drawRect(rect, pixelPaint)
-
-        val cx = rect.centerX()
-        val cy = rect.centerY()
-
-        // Moldura de alerta em blocos
-        pixelPaint.color = if (stepPhase == 2) accentColor else Color.parseColor("#EF4444")
-        canvas.drawRect(cx - px * 4.5f, cy - px * 4.5f, cx + px * 4.5f, cy + px * 4.5f, pixelPaint)
-
-        pixelPaint.color = Color.parseColor("#0F172A")
-        canvas.drawRect(cx - px * 3.5f, cy - px * 3.5f, cx + px * 3.5f, cy + px * 3.5f, pixelPaint)
-
-        // Barra e ponto de exclamação em pixel
-        pixelPaint.color = Color.parseColor("#FACC15")
-        canvas.drawRect(cx - px * 0.7f, cy - px * 2.4f, cx + px * 0.7f, cy + px * 0.7f, pixelPaint)
-        canvas.drawRect(cx - px * 0.7f, cy + px * 1.4f, cx + px * 0.7f, cy + px * 2.5f, pixelPaint)
-    }
-
-    private fun drawPixelCityScene(canvas: Canvas, rect: RectF, stepPhase: Int, accentColor: Int) {
-        val px = 16f
-        pixelPaint.color = Color.parseColor("#090D16")
-        canvas.drawRect(rect, pixelPaint)
-
-        val baseY = rect.bottom - px * 2.5f
-        val heights = listOf(5f, 8f, 6f, 9f, 7f)
-        val colWidth = (rect.width() / heights.size).coerceAtLeast(px * 3f)
-
-        heights.forEachIndexed { idx, hUnits ->
-            val left = rect.left + idx * colWidth + px * 0.5f
-            val right = (left + colWidth - px).coerceAtMost(rect.right - px * 0.5f)
-            val top = (baseY - hUnits * px).coerceAtLeast(rect.top + px * 2f)
-
-            pixelPaint.color = if (idx % 2 == 0) Color.parseColor("#1E293B") else Color.parseColor("#162032")
-            canvas.drawRect(left, top, right, baseY, pixelPaint)
-
-            if ((idx + stepPhase) % 3 == 0) {
-                pixelPaint.color = accentColor
-                canvas.drawRect(left, top, right, top + px * 0.5f, pixelPaint)
-            }
-        }
-
-        pixelPaint.color = Color.parseColor("#334155")
-        canvas.drawRect(rect.left, baseY, rect.right, rect.bottom, pixelPaint)
-    }
-
-    private fun resolveConsistentPalette(
-        scene: NormalizedScene,
-        isAttentionSegment: Boolean
-    ): ColorPalette {
-        val sceneIndex = ((scene.sceneNumber.coerceAtLeast(1) - 1) / 2) % colorPalettes.size
-        val highlightShift = if (isAttentionSegment && scene.textRate.equals("high", ignoreCase = true)) 1 else 0
-        return colorPalettes[(sceneIndex + highlightShift) % colorPalettes.size]
-    }
-
-    private fun drawTopTitle(
-        canvas: Canvas,
-        title: String,
-        screenWidth: Int,
-        screenHeight: Int,
-        safeMarginY: Float,
-        safeWidth: Float
-    ): Float {
-        var fontSize = if (screenWidth > screenHeight) 56f else 50f
-        titlePaint.textSize = fontSize
-        var lines = wrapWordsIntoLines(title.uppercase(), titlePaint, safeWidth)
-
-        while (lines.size > 2 && fontSize > 30f) {
-            fontSize -= 2f
-            titlePaint.textSize = fontSize
-            lines = wrapWordsIntoLines(title.uppercase(), titlePaint, safeWidth)
-        }
-
-        val centerX = screenWidth / 2f
-        var currentY = safeMarginY + fontSize + 10f
-        var maxLineW = 0f
-
-        for (line in lines) {
-            canvas.drawText(line, centerX, currentY, titlePaint)
-            val w = titlePaint.measureText(line)
-            if (w > maxLineW) maxLineW = w
-            currentY += fontSize * 1.2f
-        }
-
-        val underlineTop = currentY - (fontSize * 0.72f)
-        val halfW = (maxLineW / 2f).coerceAtLeast(200f)
-        canvas.drawRect(centerX - halfW, underlineTop, centerX + halfW, underlineTop + 7f, underlinePaint)
-
-        return underlineTop + 18f
-    }
-
-    private fun drawHeadline(
-        canvas: Canvas,
-        text: String,
-        textRate: String,
-        isAttentionSegment: Boolean,
-        areaLeft: Float,
-        areaWidth: Float,
-        topY: Float,
-        centerHorizontal: Boolean
-    ): Float {
-        val boost = if (isAttentionSegment) 4f else 0f
-        val baseSize = (if (textRate.equals("high", ignoreCase = true)) 52f else 44f) + boost
-        headlinePaint.textSize = baseSize
-        headlinePaint.textAlign = if (centerHorizontal) Paint.Align.CENTER else Paint.Align.LEFT
-
-        val lines = wrapWordsIntoLines(text.uppercase(), headlinePaint, areaWidth)
-        var currentY = topY + baseSize
-        val drawX = if (centerHorizontal) areaLeft + (areaWidth / 2f) else areaLeft
-
-        for (line in lines) {
-            canvas.drawText(line, drawX, currentY, headlinePaint)
-            currentY += baseSize * 1.2f
-        }
-        return currentY
-    }
-
-    private fun drawProgressiveCaption(
-        canvas: Canvas,
-        visibleWords: List<String>,
-        normalizedKeywords: List<String>,
-        isAttentionSegment: Boolean,
-        areaLeft: Float,
-        areaWidth: Float,
-        topY: Float,
-        maxVisibleLines: Int,
-        fontSize: Float,
-        stepPhase: Int,
-        centerLines: Boolean
-    ) {
-        if (visibleWords.isEmpty()) return
-
-        val effectiveSize = if (isAttentionSegment) fontSize + 2f else fontSize
-        captionNormalPaint.textSize = effectiveSize
-        captionKeywordPaint.textSize = effectiveSize
-        val spaceWidth = captionNormalPaint.measureText(" ")
-
-        val lines = mutableListOf<MutableList<String>>()
-        var currentLine = mutableListOf<String>()
-        var currentLineWidth = 0f
-
-        for (word in visibleWords) {
-            val wordWidth = captionNormalPaint.measureText(word)
-            val addedWidth = if (currentLine.isEmpty()) wordWidth else spaceWidth + wordWidth
-            if (currentLine.isNotEmpty() && currentLineWidth + addedWidth > areaWidth) {
-                lines.add(currentLine)
-                currentLine = mutableListOf(word)
-                currentLineWidth = wordWidth
-            } else {
-                currentLine.add(word)
-                currentLineWidth += addedWidth
-            }
-        }
-        if (currentLine.isNotEmpty()) {
-            lines.add(currentLine)
-        }
-
-        val slidingWindowLines = if (lines.size > maxVisibleLines) {
-            lines.subList(lines.size - maxVisibleLines, lines.size)
-        } else {
-            lines
-        }
-
-        var currentY = topY + effectiveSize
-        for (lineWords in slidingWindowLines) {
-            val lineString = lineWords.joinToString(" ")
-            val totalLineWidth = captionNormalPaint.measureText(lineString)
-            var wordX = if (centerLines) {
-                areaLeft + ((areaWidth - totalLineWidth) / 2f).coerceAtLeast(0f)
-            } else {
-                areaLeft
-            }
-
-            for (word in lineWords) {
-                val cleanedWord = cleanPunctuation(word).lowercase()
-                val isKeyword = normalizedKeywords.any { kw ->
-                    cleanedWord == kw || (kw.length > 3 && cleanedWord.contains(kw))
-                }
-                val wordWidth = captionNormalPaint.measureText(word)
-
-                if (isKeyword) {
-                    val pulsePad = if (stepPhase == 2) 8f else 6f
-                    canvas.drawRoundRect(
-                        RectF(
-                            wordX - pulsePad,
-                            currentY - effectiveSize * 0.88f,
-                            wordX + wordWidth + pulsePad,
-                            currentY + 10f
-                        ),
-                        10f,
-                        10f,
-                        keywordHighlightPaint
-                    )
-                }
-
-                val paintToUse = if (isKeyword) captionKeywordPaint else captionNormalPaint
-                canvas.drawText(word, wordX, currentY, paintToUse)
-                wordX += wordWidth + spaceWidth
-            }
-            currentY += effectiveSize * 1.28f
-        }
-    }
-
-    private fun drawTextBackdrop(
-        canvas: Canvas,
-        left: Float,
-        top: Float,
-        right: Float,
-        bottom: Float
-    ) {
-        if (right <= left || bottom <= top) return
-        canvas.drawRoundRect(RectF(left, top, right, bottom), 18f, 18f, textBackdropPaint)
-    }
-
-    private fun wrapWordsIntoLines(text: String, paint: Paint, maxWidth: Float): List<String> {
-        val words = text.trim().split(Regex("\\s+"))
-        val lines = mutableListOf<String>()
-        var currentLine = ""
-        for (word in words) {
-            val testLine = if (currentLine.isEmpty()) word else "$currentLine $word"
-            if (paint.measureText(testLine) <= maxWidth) {
-                currentLine = testLine
-            } else {
-                if (currentLine.isNotEmpty()) lines.add(currentLine)
-                currentLine = word
-            }
-        }
-        if (currentLine.isNotEmpty()) lines.add(currentLine)
-        return lines
-    }
-
-    private fun cleanPunctuation(input: String): String {
-        return input.replace(Regex("[^\\p{L}\\p{N}]"), "")
-    }
-}
+import os
+import zipfile
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
+
+# Configuração de saída
+OUTPUT_DIR = "n64_scenes_3d_52"
+ZIP_NAME = "JornalForge_N64_Realista_52.zip"
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+# Resolução interna estilo Nintendo 64 (320x240) ampliada para 960x720
+IW, IH = 320, 240
+W, H = 960, 720
+
+# Lista completa com os 52 nomes de arquivo e temas
+SCENES = [
+    ("scene_predio.png", "city_night"),
+    ("scene_arranha_ceu.png", "skyscraper_night"),
+    ("scene_construcao.png", "construction_day"),
+    ("scene_casa_bairro.png", "suburb_dusk"),
+    ("scene_trem.png", "train_track"),
+    ("scene_metro.png", "subway_tunnel"),
+    ("scene_arco_iris.png", "rainbow_valley"),
+    ("scene_chuva.png", "rain_street"),
+    ("scene_tempestade.png", "storm_highway"),
+    ("scene_sol_calor.png", "sunny_desert"),
+    ("scene_economia.png", "finance_bull"),
+    ("scene_inflacao.png", "finance_warn"),
+    ("scene_bolsa_alta.png", "trading_up"),
+    ("scene_bolsa_queda.png", "trading_down"),
+    ("scene_banco_cofre.png", "vault_gold"),
+    ("scene_moedas_dolar.png", "currency_towers"),
+    ("scene_comercio_loja.png", "plaza_shop"),
+    ("scene_tecnologia.png", "cyber_core"),
+    ("scene_ia_rede.png", "ai_matrix"),
+    ("scene_ciberseguranca.png", "cyber_alert"),
+    ("scene_celular_app.png", "tech_grid"),
+    ("scene_satelite_espaco.png", "orbit_earth"),
+    ("scene_rodovia.png", "highway_day"),
+    ("scene_transito_engarr.png", "highway_traffic"),
+    ("scene_caminhao_carga.png", "highway_cargo"),
+    ("scene_aviao_aeroporto.png", "runway_sky"),
+    ("scene_porto_navio.png", "ocean_port"),
+    ("scene_investigacao.png", "archive_room"),
+    ("scene_alerta_urgente.png", "emergency_room"),
+    ("scene_documentos_arquivo.png", "data_hall"),
+    ("scene_lupa_dados.png", "analytics_lab"),
+    ("scene_justica_tribunal.png", "courthouse_3d"),
+    ("scene_policia_seguranca.png", "patrol_night"),
+    ("scene_saude.png", "med_center"),
+    ("scene_hospital_ambulancia.png", "hospital_night"),
+    ("scene_laboratorio_ciencia.png", "science_lab"),
+    ("scene_vacina_remedio.png", "bio_lab"),
+    ("scene_governo.png", "capitol_3d"),
+    ("scene_congresso_votacao.png", "plenary_3d"),
+    ("scene_eleicao_urna.png", "voting_hall"),
+    ("scene_diplomacia_mundo.png", "globe_room"),
+    ("scene_natureza.png", "forest_river"),
+    ("scene_floresta_amazonia.png", "deep_jungle"),
+    ("scene_rio_agua.png", "river_canyon"),
+    ("scene_seca_solo.png", "drought_canyon"),
+    ("scene_agricultura_campo.png", "farm_fields"),
+    ("scene_energia.png", "solar_field"),
+    ("scene_usina_torre.png", "power_grid"),
+    ("scene_petroleo_combustivel.png", "refinery_dusk"),
+    ("scene_educacao_escola.png", "campus_3d"),
+    ("scene_trabalho_fabrica.png", "factory_3d"),
+    ("scene_padrao.png", "news_studio_3d"),
+]
+
+
+def lerp_color(c1, c2, t):
+    t = max(0.0, min(1.0, t))
+    return tuple(int(c1[i] * (1.0 - t) + c2[i] * t) for i in range(3))
+
+
+def add_texture_noise(arr, strength=7, seed=42):
+    rng = np.random.default_rng(seed)
+    noise = rng.integers(-strength, strength + 1, size=arr.shape, dtype=np.int16)
+    return np.clip(arr.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+
+
+def apply_distance_fog(arr, horizon_y, fog_color, max_fog=0.72):
+    h, w, _ = arr.shape
+    y_idx = np.arange(h)[:, None]
+    dist = np.abs(y_idx - horizon_y).astype(np.float32)
+    fog_factor = np.clip(1.0 - (dist / (h * 0.45)), 0.0, max_fog)[..., None]
+    fog_rgb = np.array(fog_color, dtype=np.float32)[None, None, :]
+    blended = arr.astype(np.float32) * (1.0 - fog_factor) + fog_rgb * fog_factor
+    return np.clip(blended, 0, 255).astype(np.uint8)
+
+
+def draw_perspective_box(draw, x_center, y_base, width, height, depth, col_front, col_side, col_top):
+    # Frente
+    x0 = int(x_center - width / 2)
+    x1 = int(x_center + width / 2)
+    y0 = int(y_base - height)
+    y1 = int(y_base)
+    draw.rectangle([x0, y0, x1, y1], fill=col_front)
+
+    # Lateral em perspectiva (fuga para o centro)
+    dx = int(depth if x_center < IW / 2 else -depth)
+    dy = int(-depth * 0.45)
+    if x_center < IW / 2:
+        side_pts = [(x1, y0), (x1 + dx, y0 + dy), (x1 + dx, y1 + dy), (x1, y1)]
+    else:
+        side_pts = [(x0, y0), (x0 + dx, y0 + dy), (x0 + dx, y1 + dy), (x0, y1)]
+    draw.polygon(side_pts, fill=col_side)
+
+    # Topo
+    top_pts = [(x0, y0), (x1, y0), (x1 + dx, y0 + dy), (x0 + dx, y0 + dy)]
+    draw.polygon(top_pts, fill=col_top)
+
+
+def apply_n64_postprocess(img_low, seed=1):
+    # 1. Textura granulada de baixa resolução (estilo N64/PS1)
+    arr = np.array(img_low)
+    arr = add_texture_noise(arr, strength=6, seed=seed)
+    img_tex = Image.fromarray(arr)
+
+    # 2. Upscale híbrido (simula o 3-point bilinear filtering do Reality Co-Processor do N64)
+    up_bilinear = img_tex.resize((W, H), Image.Resampling.BILINEAR)
+    up_nearest = img_tex.resize((W, H), Image.Resampling.NEAREST)
+    blended = Image.blend(up_nearest, up_bilinear, alpha=0.55)
+
+    # 3. Scanlines CRT sutis
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    for y in range(0, H, 3):
+        od.line([(0, y), (W, y)], fill=(0, 0, 0, 26), width=1)
+
+    final_img = Image.alpha_composite(blended.convert("RGBA"), overlay).convert("RGB")
+    return final_img
+
+
+def render_scene(kind, idx):
+    img = Image.new("RGB", (IW, IH))
+    d = ImageDraw.Draw(img)
+    horizon_y = 118
+
+    # Paletas atmosféricas por categoria
+    is_night = any(k in kind for k in ["night", "storm", "cyber", "ai", "orbit", "patrol", "refinery"])
+    is_nature = any(k in kind for k in ["forest", "jungle", "river", "rainbow", "farm", "drought"])
+    is_finance = any(k in kind for k in ["finance", "trading", "vault", "currency"])
+
+    if is_night:
+        sky_top, sky_bot = (8, 12, 28), (28, 38, 68)
+        ground_near, ground_far = (18, 24, 38), (32, 42, 64)
+        fog_col = (26, 35, 58)
+    elif is_nature:
+        sky_top, sky_bot = (36, 98, 168), (168, 206, 232)
+        ground_near, ground_far = (28, 86, 42), (88, 134, 78)
+        fog_col = (162, 196, 212)
+    elif is_finance:
+        sky_top, sky_bot = (12, 22, 34), (24, 48, 56)
+        ground_near, ground_far = (16, 28, 36), (28, 52, 62)
+        fog_col = (22, 46, 52)
+    else:
+        sky_top, sky_bot = (32, 76, 138), (132, 168, 204)
+        ground_near, ground_far = (42, 48, 58), (88, 98, 112)
+        fog_col = (126, 156, 188)
+
+    if "drought" in kind:
+        ground_near, ground_far = (138, 78, 32), (186, 132, 74)
+        fog_col = (198, 158, 108)
+
+    # Céu em degradê Gouraud
+    for y in range(0, horizon_y):
+        d.line([(0, y), (IW, y)], fill=lerp_color(sky_top, sky_bot, y / horizon_y))
+
+    # Chão com perspectiva 3D
+    for y in range(horizon_y, IH):
+        t = (y - horizon_y) / (IH - horizon_y)
+        d.line([(0, y), (IW, y)], fill=lerp_color(ground_far, ground_near, t))
+
+    # Elementos 3D específicos por tema
+    if any(k in kind for k in ["city", "skyscraper", "construction", "suburb", "hospital", "campus", "factory"]):
+        # Rua em perspectiva 3D no centro
+        d.polygon([(142, horizon_y), (178, horizon_y), (255, IH), (65, IH)], fill=(24, 28, 36))
+        d.line([(160, horizon_y), (160, IH)], fill=(220, 180, 40), width=1)
+
+        # Prédios 3D em perspectiva dos dois lados
+        buildings = [
+            (46, 195, 58, 135, 22),
+            (86, 162, 44, 105, 16),
+            (116, 138, 32, 76, 12),
+            (274, 195, 58, 140, 22),
+            (234, 162, 44, 100, 16),
+            (204, 138, 32, 72, 12),
+        ]
+        for bx, by, bw, bh, bd in buildings:
+            c_f = (44, 58, 86) if is_night else (96, 112, 136)
+            c_s = (26, 36, 56) if is_night else (64, 78, 98)
+            c_t = (62, 80, 114) if is_night else (128, 144, 168)
+            draw_perspective_box(d, bx, by, bw, bh, bd, c_f, c_s, c_t)
+
+            # Janelas iluminadas
+            for wy in range(int(by - bh + 10), int(by - 8), 11):
+                for wx in range(int(bx - bw / 2 + 6), int(bx + bw / 2 - 6), 9):
+                    lit = ((wx + wy + idx) % 3 != 0) if is_night else ((wx + wy) % 4 == 0)
+                    wcol = (248, 206, 86) if lit else (20, 26, 40)
+                    d.rectangle([wx, wy, wx + 4, wy + 6], fill=wcol)
+
+    elif any(k in kind for k in ["highway", "storm", "rain", "patrol", "train", "subway"]):
+        # Pista / trilhos em perspectiva central
+        road_col = (26, 30, 38) if is_night else (56, 62, 72)
+        d.polygon([(146, horizon_y), (174, horizon_y), (295, IH), (25, IH)], fill=road_col)
+        # Faixas da pista
+        for y_step in range(horizon_y + 6, IH, 14):
+            t = (y_step - horizon_y) / (IH - horizon_y)
+            seg_h = max(2, int(6 * t))
+            d.line([(160, y_step), (160, y_step + seg_h)], fill=(235, 205, 70), width=max(1, int(2 * t)))
+
+        # Veículo 3D na pista
+        draw_perspective_box(d, 132, 178, 34, 22, 12, (185, 42, 42), (120, 24, 24), (220, 75, 75))
+        draw_perspective_box(d, 194, 156, 24, 16, 8, (42, 118, 185), (24, 74, 120), (75, 155, 220))
+
+        # Chuva / raios
+        if "rain" in kind or "storm" in kind:
+            for rx in range(20, IW, 16):
+                for ry in range(15, IH - 20, 28):
+                    d.line([(rx + (idx % 7), ry), (rx - 4 + (idx % 7), ry + 14)], fill=(140, 195, 235), width=1)
+        if "storm" in kind:
+            d.line([(92, 24), (80, 56), (94, 56), (78, 92)], fill=(255, 245, 160), width=2)
+
+    elif is_finance:
+        # Piso quadriculado 3D (estilo sala de operações N64)
+        for row in range(0, 12):
+            y0 = horizon_y + int((row / 12) ** 1.5 * (IH - horizon_y))
+            d.line([(0, y0), (IW, y0)], fill=(38, 72, 82), width=1)
+        # Torres de gráfico 3D
+        heights = [28, 46, 38, 68, 92, 118] if "down" not in kind else [118, 94, 76, 54, 38, 24]
+        for i, h_val in enumerate(heights):
+            bx = 62 + i * 38
+            is_up = ("down" not in kind) and (i != 1)
+            cf = (34, 188, 98) if is_up else (212, 52, 52)
+            cs = (18, 118, 62) if is_up else (138, 28, 28)
+            ct = (98, 238, 148) if is_up else (248, 112, 112)
+            draw_perspective_box(d, bx, 192, 22, h_val, 10, cf, cs, ct)
+
+    elif is_nature:
+        # Rio sinuoso em perspectiva
+        river_col = (34, 126, 158) if "drought" not in kind else (156, 98, 48)
+        d.polygon([(152, horizon_y), (168, horizon_y), (225, IH), (95, IH)], fill=river_col)
+
+        # Árvores low-poly em perspectiva
+        tree_spots = [(48, 198, 36), (82, 164, 26), (112, 140, 18), (272, 198, 36), (238, 164, 26), (208, 140, 18)]
+        for tx, ty, th in tree_spots:
+            d.rectangle([tx - 2, ty - int(th * 0.3), tx + 2, ty], fill=(96, 56, 28))
+            foliage = (32, 128, 54) if "drought" not in kind else (168, 122, 36)
+            foliage_hi = (58, 168, 76) if "drought" not in kind else (198, 152, 54)
+            d.polygon([(tx, ty - th), (tx - int(th * 0.42), ty - int(th * 0.25)), (tx, ty - int(th * 0.25))], fill=foliage_hi)
+            d.polygon([(tx, ty - th), (tx + int(th * 0.42), ty - int(th * 0.25)), (tx, ty - int(th * 0.25))], fill=foliage)
+
+        if "rainbow" in kind:
+            rb_cols = [(235, 68, 68), (245, 130, 42), (248, 210, 52), (52, 198, 98), (56, 168, 238)]
+            for r_i, rc in enumerate(rb_cols):
+                rad = 95 - r_i * 4
+                d.arc([160 - rad, horizon_y - rad + 18, 160 + rad, horizon_y + rad + 18], 180, 360, fill=rc, width=3)
+
+    else:
+        # Estúdio / Monumento / Núcleo 3D central
+        draw_perspective_box(d, 160, 182, 110, 68, 18, (46, 64, 96), (28, 40, 64), (72, 96, 138))
+        accent = (228, 56, 56) if "alert" in kind or "emergency" in kind else (56, 186, 238)
+        d.rectangle([118, 126, 202, 168], fill=(16, 24, 38))
+        d.rectangle([126, 134, 194, 144], fill=accent)
+        d.rectangle([126, 150, 174, 158], fill=(242, 198, 54))
+
+    # Aplica neblina de profundidade (Distance Fog típico de Nintendo 64)
+    arr_fogged = apply_distance_fog(np.array(img), horizon_y=horizon_y, fog_color=fog_col, max_fog=0.68)
+    return apply_n64_postprocess(Image.fromarray(arr_fogged), seed=idx + 10)
+
+
+if __name__ == "__main__":
+    for idx, (filename, kind) in enumerate(SCENES):
+        scene_img = render_scene(kind, idx)
+        scene_img.save(os.path.join(OUTPUT_DIR, filename))
+
+    with zipfile.ZipFile(ZIP_NAME, "w", zipfile.ZIP_DEFLATED) as zf:
+        for fname in sorted(os.listdir(OUTPUT_DIR)):
+            zf.write(os.path.join(OUTPUT_DIR, fname), arcname=fname)
+
+    print(f"Concluído: {len(SCENES)} imagens geradas em '{OUTPUT_DIR}/' e compactadas em '{ZIP_NAME}'.")
