@@ -70,6 +70,7 @@ class FrameRenderer(private val context: Context) {
     }
 
     private val assetBitmapCache = mutableMapOf<String, Bitmap>()
+    private val reporterBitmapCache = mutableMapOf<MouthState, Bitmap>()
     private var lastPickedAssetPath: String? = null
     private var lastSceneNumber: Int = -1
 
@@ -186,11 +187,8 @@ class FrameRenderer(private val context: Context) {
             val titleBottomY = drawTopTitle(canvas, videoTitle, width, height, safeMarginY, safeWidth)
             val subject = resolvePixelSubject(scene)
 
-            if (!sceneImagePath.isNullOrBlank()) {
-                externalSceneBitmap = runCatching { BitmapFactory.decodeFile(sceneImagePath) }.getOrNull()
-            }
-
-            val assetBitmap = externalSceneBitmap ?: loadAssetBitmapForScene(scene, subject)
+            // O apresentador permanece fixo no vídeo; imagens externas por cena não substituem o locutor.
+            val assetBitmap: Bitmap? = null
 
             if (aspect == VideoAspect.HORIZONTAL_16_9) {
                 val contentTop = titleBottomY + 14f
@@ -235,14 +233,11 @@ class FrameRenderer(private val context: Context) {
                     centerLines = false
                 )
 
-                drawSplitPixelArtPanel(
+                drawReporterPanel(
                     canvas = canvas,
                     rect = RectF(artLeft, contentTop, artLeft + artWidth, contentBottom),
-                    subject = subject,
-                    palette = palette,
-                    stepPhase = stepPhase,
-                    localTime = localTime,
-                    sceneBitmap = assetBitmap
+                    mouthState = mouthState,
+                    localTime = localTime
                 )
             } else {
                 val contentTop = titleBottomY + 12f
@@ -255,14 +250,11 @@ class FrameRenderer(private val context: Context) {
                     contentTop + artHeight
                 )
 
-                drawSplitPixelArtPanel(
+                drawReporterPanel(
                     canvas = canvas,
                     rect = artRect,
-                    subject = subject,
-                    palette = palette,
-                    stepPhase = stepPhase,
-                    localTime = localTime,
-                    sceneBitmap = assetBitmap
+                    mouthState = mouthState,
+                    localTime = localTime
                 )
 
                 val textTop = artRect.bottom + 16f
@@ -307,6 +299,45 @@ class FrameRenderer(private val context: Context) {
             externalSceneBitmap?.recycle()
             bitmap.recycle()
         }
+    }
+
+
+    /**
+     * Desenha o locutor fixo do JornalForge e alterna a expressão da boca conforme
+     * a análise de áudio recebida do PiperTtsEngine. O enquadramento é preservado
+     * e a pequena oscilação de escala simula presença sem alterar a duração do frame.
+     */
+    private fun drawReporterPanel(
+        canvas: Canvas,
+        rect: RectF,
+        mouthState: MouthState,
+        localTime: Double
+    ) {
+        if (rect.width() <= 20f || rect.height() <= 20f) return
+        val drawableName = when (mouthState) {
+            MouthState.CLOSED -> "reporter_closed"
+            MouthState.OPEN, MouthState.A_SHAPE -> "reporter_open"
+            MouthState.O_SHAPE -> "reporter_o"
+            MouthState.E_SHAPE, MouthState.I_SHAPE -> "reporter_open"
+        }
+        val bitmap = reporterBitmapCache[mouthState] ?: run {
+            val resourceId = context.resources.getIdentifier(drawableName, "drawable", context.packageName)
+            if (resourceId == 0) return
+            BitmapFactory.decodeResource(context.resources, resourceId)?.also {
+                reporterBitmapCache[mouthState] = it
+            } ?: return
+        }
+
+        canvas.save()
+        canvas.clipRect(rect)
+        val breathing = 1.0f + (0.004f * sin(localTime * 1.7).toFloat())
+        val scale = min(rect.width() / bitmap.width, rect.height() / bitmap.height) * breathing
+        val drawWidth = bitmap.width * scale
+        val drawHeight = bitmap.height * scale
+        val left = rect.centerX() - drawWidth / 2f
+        val top = rect.centerY() - drawHeight / 2f
+        canvas.drawBitmap(bitmap, null, RectF(left, top, left + drawWidth, top + drawHeight), smoothBitmapPaint)
+        canvas.restore()
     }
 
     private fun loadAssetBitmapForScene(scene: NormalizedScene, subject: PixelSubject): Bitmap? {
