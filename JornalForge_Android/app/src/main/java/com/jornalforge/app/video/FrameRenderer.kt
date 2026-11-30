@@ -1,18 +1,18 @@
 import os
 import zipfile
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
 # Configuração de saída
-OUTPUT_DIR = "n64_scenes_3d_52"
-ZIP_NAME = "JornalForge_N64_Realista_52.zip"
+OUTPUT_DIR = "n64_scenes_3d_50"
+ZIP_NAME = "JornalForge_N64_Realista_50.zip"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 # Resolução interna estilo Nintendo 64 (320x240) ampliada para 960x720
 IW, IH = 320, 240
 W, H = 960, 720
 
-# Lista completa com os 52 nomes de arquivo e temas
+# Lista completa com 50 cenas e temas
 SCENES = [
     ("scene_predio.png", "city_night"),
     ("scene_arranha_ceu.png", "skyscraper_night"),
@@ -63,8 +63,6 @@ SCENES = [
     ("scene_energia.png", "solar_field"),
     ("scene_usina_torre.png", "power_grid"),
     ("scene_petroleo_combustivel.png", "refinery_dusk"),
-    ("scene_educacao_escola.png", "campus_3d"),
-    ("scene_trabalho_fabrica.png", "factory_3d"),
     ("scene_padrao.png", "news_studio_3d"),
 ]
 
