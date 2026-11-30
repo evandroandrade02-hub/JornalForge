@@ -46,7 +46,7 @@ class FrameRenderer(private val context: Context) {
         ALERT_INVESTIGATION("investigacao"),
         HEALTH_SCIENCE("saude"),
         GOVERNMENT_LAW("governo"),
-        GENERIC_SCENE("cidade")
+        GENERIC_SCENE("padrao")
     }
 
     private val availableAssetsByPrefix: Map<String, List<String>> by lazy {
@@ -58,7 +58,8 @@ class FrameRenderer(private val context: Context) {
 
         val map = mutableMapOf<String, MutableList<String>>()
         for (file in files) {
-            val prefix = file.substringBefore("_").lowercase()
+            val stem = file.substringBeforeLast(".").removePrefix("scene_").lowercase()
+            val prefix = if (stem.startsWith("arco_iris")) "arco_iris" else stem.substringBefore("_")
             map.getOrPut(prefix) { mutableListOf() }.add("pixel_scenes/$file")
         }
         map
