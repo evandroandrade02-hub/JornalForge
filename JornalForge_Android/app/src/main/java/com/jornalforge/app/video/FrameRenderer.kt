@@ -59,7 +59,18 @@ class FrameRenderer(private val context: Context) {
         val map = mutableMapOf<String, MutableList<String>>()
         for (file in files) {
             val stem = file.substringBeforeLast(".").removePrefix("scene_").lowercase()
-            val prefix = if (stem.startsWith("arco_iris")) "arco_iris" else stem.substringBefore("_")
+            val prefix = when {
+                stem.startsWith("arco_iris") -> "arco_iris"
+                listOf("predio", "arranha_ceu", "construcao", "casa_bairro").any(stem::startsWith) -> "predio"
+                listOf("trem", "metro").any(stem::startsWith) -> "trem"
+                listOf("economia", "inflacao", "bolsa", "banco", "moedas", "comercio").any(stem::startsWith) -> "economia"
+                listOf("tecnologia", "ia_", "ciber", "celular", "satelite").any(stem::startsWith) -> "tecnologia"
+                listOf("rodovia", "transito", "caminhao", "aviao", "porto", "chuva", "tempestade").any(stem::startsWith) -> "rodovia"
+                listOf("investigacao", "alerta", "documentos", "lupa", "policia").any(stem::startsWith) -> "investigacao"
+                listOf("saude", "hospital", "laboratorio", "vacina").any(stem::startsWith) -> "saude"
+                listOf("governo", "congresso", "eleicao", "diplomacia", "justica").any(stem::startsWith) -> "governo"
+                else -> "padrao"
+            }
             map.getOrPut(prefix) { mutableListOf() }.add("pixel_scenes/$file")
         }
         map
@@ -311,7 +322,8 @@ class FrameRenderer(private val context: Context) {
 
     private fun loadAssetBitmapForScene(scene: NormalizedScene, subject: PixelSubject): Bitmap? {
         val candidates = availableAssetsByPrefix[subject.assetPrefix].orEmpty()
-        val pool = if (candidates.isNotEmpty()) candidates else allPixelAssets
+        // Never substitute an unrelated topic image: use only the matching category or the neutral fallback.
+        val pool = candidates.ifEmpty { availableAssetsByPrefix["padrao"].orEmpty() }
         if (pool.isEmpty()) return null
 
         val sceneIdx = scene.sceneNumber.coerceAtLeast(1) - 1
@@ -406,12 +418,17 @@ class FrameRenderer(private val context: Context) {
         canvas.clipRect(rect)
 
         if (sceneBitmap != null) {
+            // Slow cinematic Ken Burns movement: gentle push-in plus a restrained drifting camera.
+            // It animates only the picture layer and does not affect narration, captions or scene timing.
+            val cameraWave = sin(localTime * 0.42).toFloat()
             val scale = maxOf(rect.width() / sceneBitmap.width, rect.height() / sceneBitmap.height) *
-                (1.02f + 0.015f * sin(localTime * 0.8).toFloat())
+                (1.035f + 0.018f * ((cameraWave + 1f) / 2f))
             val drawW = sceneBitmap.width * scale
             val drawH = sceneBitmap.height * scale
-            val left = rect.centerX() - drawW / 2f
-            val top = rect.centerY() - drawH / 2f
+            val driftX = sin(localTime * 0.27).toFloat() * rect.width() * 0.012f
+            val driftY = cos(localTime * 0.21).toFloat() * rect.height() * 0.009f
+            val left = rect.centerX() - drawW / 2f + driftX
+            val top = rect.centerY() - drawH / 2f + driftY
             canvas.drawBitmap(sceneBitmap, null, RectF(left, top, left + drawW, top + drawH), smoothBitmapPaint)
         } else {
             when (subject) {
