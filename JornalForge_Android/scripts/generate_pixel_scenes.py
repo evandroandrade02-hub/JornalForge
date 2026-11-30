@@ -4,7 +4,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 # Configuração de saída
-OUTPUT_DIR = "n64_scenes_3d_50"
+OUTPUT_DIR = "app/src/main/assets/pixel_scenes"
 ZIP_NAME = "JornalForge_N64_Realista_50.zip"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
