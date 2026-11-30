@@ -7,6 +7,7 @@ import com.jornalforge.app.model.NormalizedScene
 import com.jornalforge.app.model.VideoAspect
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -40,6 +41,10 @@ class FrameRenderer(private val context: Context) {
         BUILDING,
         RAINBOW,
         TRAIN,
+        ECONOMY,
+        TECH,
+        ROAD_VEHICLE,
+        ALERT_INVESTIGATION,
         GENERIC_SCENE
     }
 
@@ -166,16 +171,13 @@ class FrameRenderer(private val context: Context) {
             val safeMarginY = height * 0.025f
             val safeWidth = width * 0.95f
 
-            // 1. Título no topo
             val titleBottomY = drawTopTitle(canvas, videoTitle, width, height, safeMarginY, safeWidth)
+            val subject = resolvePixelSubject(scene)
 
-            // 2. Identifica assunto da cena (priorizando o que já foi narrado até o momento + manchete/palavras-chave)
-            val subject = resolvePixelSubject(scene, visibleWords)
             if (!sceneImagePath.isNullOrBlank()) {
                 sceneBitmap = runCatching { BitmapFactory.decodeFile(sceneImagePath) }.getOrNull()
             }
 
-            // 3. Tela dividida: área de texto e área de ilustração Pixel Art sem se cobrirem
             if (aspect == VideoAspect.HORIZONTAL_16_9) {
                 val contentTop = titleBottomY + 14f
                 val contentBottom = height - safeMarginY
@@ -293,26 +295,50 @@ class FrameRenderer(private val context: Context) {
         }
     }
 
-    private fun resolvePixelSubject(scene: NormalizedScene, visibleWords: List<String>): PixelSubject {
-        val spokenOrScreen = (
-            visibleWords.joinToString(" ") + " " +
+    private fun resolvePixelSubject(scene: NormalizedScene): PixelSubject {
+        // Prioriza palavras-chave, manchete e contexto da cena antes da narração completa
+        val highPriorityText = (
+            scene.keywords.joinToString(" ") + " " +
                 scene.onScreenText + " " +
-                scene.keywords.joinToString(" ") + " " +
-                scene.narration
+                scene.lowerThird
             ).lowercase()
+        val fullSceneText = "$highPriorityText ${scene.narration.lowercase()}"
 
-        return when {
-            listOf("predio", "prédio", "predios", "prédios", "edificio", "edifício", "torre", "apartamento", "construcao", "construção", "obra")
-                .any { spokenOrScreen.contains(it) } -> PixelSubject.BUILDING
-
-            listOf("arco iris", "arco-íris", "arco-iris", "arco íris", "rainbow", "ceu", "céu", "chuva", "nuvem", "nuvens", "sol")
-                .any { spokenOrScreen.contains(it) } -> PixelSubject.RAINBOW
-
-            listOf("trem", "trens", "metro", "metrô", "ferrovia", "trilho", "trilhos", "locomotiva", "vagao", "vagão", "estacao", "estação")
-                .any { spokenOrScreen.contains(it) } -> PixelSubject.TRAIN
-
-            else -> PixelSubject.GENERIC_SCENE
+        fun matchesAny(source: String, terms: List<String>): Boolean {
+            return terms.any { term -> source.contains(term) }
         }
+
+        val orderedChecks: List<Pair<PixelSubject, List<String>>> = listOf(
+            PixelSubject.RAINBOW to listOf(
+                "arco iris", "arco-íris", "arco-iris", "arco íris", "rainbow", "ceu", "céu", "chuva", "nuvem", "nuvens"
+            ),
+            PixelSubject.TRAIN to listOf(
+                "trem", "trens", "metro", "metrô", "ferrovia", "trilho", "trilhos", "locomotiva", "vagao", "vagão", "estacao", "estação"
+            ),
+            PixelSubject.BUILDING to listOf(
+                "predio", "prédio", "predios", "prédios", "edificio", "edifício", "torre", "apartamento", "construcao", "construção", "obra"
+            ),
+            PixelSubject.ECONOMY to listOf(
+                "dinheiro", "mercado", "bolsa", "juros", "economia", "preço", "preco", "finanças", "financas", "lucro", "imposto", "inflação", "inflacao", "banco", "moeda", "dólar", "dolar", "real"
+            ),
+            PixelSubject.TECH to listOf(
+                "tecnologia", "ia", "inteligência", "inteligencia", "sistema", "digital", "dados", "servidor", "rede", "algoritmo", "software", "código", "codigo", "internet", "robô", "robo"
+            ),
+            PixelSubject.ROAD_VEHICLE to listOf(
+                "carro", "carros", "rodovia", "estrada", "trânsito", "transito", "motor", "veículo", "veiculo", "caminhão", "caminhao", "moto", "pista", "velocidade", "pedágio", "pedagio"
+            ),
+            PixelSubject.ALERT_INVESTIGATION to listOf(
+                "investigação", "investigacao", "alerta", "denúncia", "denuncia", "risco", "fraude", "escândalo", "escandalo", "segredo", "bastidor", "urgente", "falha", "problema"
+            )
+        )
+
+        for ((subject, terms) in orderedChecks) {
+            if (matchesAny(highPriorityText, terms)) return subject
+        }
+        for ((subject, terms) in orderedChecks) {
+            if (matchesAny(fullSceneText, terms)) return subject
+        }
+        return PixelSubject.GENERIC_SCENE
     }
 
     private fun drawSplitPixelArtPanel(
@@ -342,6 +368,10 @@ class FrameRenderer(private val context: Context) {
                 PixelSubject.BUILDING -> drawPixelBuildingScene(canvas, rect, stepPhase, palette.accentColor)
                 PixelSubject.RAINBOW -> drawPixelRainbowScene(canvas, rect, stepPhase)
                 PixelSubject.TRAIN -> drawPixelTrainScene(canvas, rect, stepPhase, palette.accentColor)
+                PixelSubject.ECONOMY -> drawPixelEconomyScene(canvas, rect, stepPhase, palette.accentColor)
+                PixelSubject.TECH -> drawPixelTechScene(canvas, rect, stepPhase, palette.accentColor)
+                PixelSubject.ROAD_VEHICLE -> drawPixelRoadScene(canvas, rect, stepPhase, palette.accentColor)
+                PixelSubject.ALERT_INVESTIGATION -> drawPixelAlertScene(canvas, rect, stepPhase, palette.accentColor)
                 PixelSubject.GENERIC_SCENE -> drawPixelCityScene(canvas, rect, stepPhase, palette.accentColor)
             }
         }
@@ -355,13 +385,11 @@ class FrameRenderer(private val context: Context) {
         pixelPaint.color = Color.parseColor("#0B1320")
         canvas.drawRect(rect, pixelPaint)
 
-        // Céu noturno com estrelas em blocos de pixel
         pixelPaint.color = Color.parseColor("#F8FAFC")
         val starBlink = if (stepPhase == 1) 0f else px
         canvas.drawRect(rect.left + px * 3f + starBlink, rect.top + px * 2f, rect.left + px * 4f + starBlink, rect.top + px * 3f, pixelPaint)
         canvas.drawRect(rect.right - px * 5f, rect.top + px * 3f - starBlink * 0.5f, rect.right - px * 4f, rect.top + px * 4f - starBlink * 0.5f, pixelPaint)
 
-        // Prédio principal centralizado
         val bLeft = rect.centerX() - px * 6f
         val bRight = rect.centerX() + px * 6f
         val bTop = rect.top + px * 4f
@@ -370,11 +398,9 @@ class FrameRenderer(private val context: Context) {
         pixelPaint.color = Color.parseColor("#1E293B")
         canvas.drawRect(bLeft, bTop, bRight, bBottom, pixelPaint)
 
-        // Faixa lateral de destaque do prédio
         pixelPaint.color = accentColor
         canvas.drawRect(bLeft, bTop, bLeft + px, bBottom, pixelPaint)
 
-        // Janelas iluminadas alternando por passo
         var y = bTop + px * 2f
         var row = 0
         while (y + px * 2f < bBottom - px) {
@@ -391,7 +417,6 @@ class FrameRenderer(private val context: Context) {
             row++
         }
 
-        // Calçada base
         pixelPaint.color = Color.parseColor("#334155")
         canvas.drawRect(rect.left, bBottom, rect.right, rect.bottom, pixelPaint)
     }
@@ -401,11 +426,9 @@ class FrameRenderer(private val context: Context) {
         pixelPaint.color = Color.parseColor("#102A43")
         canvas.drawRect(rect, pixelPaint)
 
-        // Sol em pixel no canto superior direito
         pixelPaint.color = Color.parseColor("#FBBF24")
         canvas.drawRect(rect.right - px * 6f, rect.top + px * 2f, rect.right - px * 2f, rect.top + px * 6f, pixelPaint)
 
-        // Arcos de pixel art (vermelho, laranja, amarelo, verde, azul)
         val rainbowColors = listOf(
             Color.parseColor("#EF4444"),
             Color.parseColor("#F97316"),
@@ -426,8 +449,8 @@ class FrameRenderer(private val context: Context) {
                 for (i in 0..steps) {
                     val t = i.toFloat() / steps.toFloat()
                     val angle = Math.PI * t
-                    val rawX = archCenterX - (kotlin.math.cos(angle).toFloat() * radius)
-                    val rawY = archBaseY - (kotlin.math.sin(angle).toFloat() * radius) + (if (stepPhase == 1 && i % 2 == 0) -px * 0.4f else 0f)
+                    val rawX = archCenterX - (cos(angle).toFloat() * radius)
+                    val rawY = archBaseY - (sin(angle).toFloat() * radius) + (if (stepPhase == 1 && i % 2 == 0) -px * 0.4f else 0f)
                     val snapX = (rawX / px).toInt() * px
                     val snapY = (rawY / px).toInt() * px
                     canvas.drawRect(snapX, snapY, snapX + px, snapY + px, pixelPaint)
@@ -435,13 +458,11 @@ class FrameRenderer(private val context: Context) {
             }
         }
 
-        // Nuvens em blocos de pixel nas pontas do arco-íris
         val cloudShift = (stepPhase - 1) * px * 0.5f
         pixelPaint.color = Color.parseColor("#E2E8F0")
         canvas.drawRect(rect.left + px * 2f + cloudShift, archBaseY - px * 2f, rect.left + px * 8f + cloudShift, archBaseY + px, pixelPaint)
         canvas.drawRect(rect.right - px * 8f - cloudShift, archBaseY - px * 2f, rect.right - px * 2f - cloudShift, archBaseY + px, pixelPaint)
 
-        // Gramado inferior
         pixelPaint.color = Color.parseColor("#14532D")
         canvas.drawRect(rect.left, rect.bottom - px * 2.5f, rect.right, rect.bottom, pixelPaint)
     }
@@ -454,13 +475,11 @@ class FrameRenderer(private val context: Context) {
         val trackY = rect.bottom - px * 3.5f
         val trainMoveX = (stepPhase - 1) * px * 1.8f
 
-        // Fumaça em blocos subindo da locomotiva
         pixelPaint.color = Color.parseColor("#CBD5E1")
         val smokeBaseX = rect.centerX() + px * 3.5f + trainMoveX
         canvas.drawRect(smokeBaseX, trackY - px * 6.5f - stepPhase * px * 0.6f, smokeBaseX + px * 1.5f, trackY - px * 5f - stepPhase * px * 0.6f, pixelPaint)
         canvas.drawRect(smokeBaseX + px * 1.5f, trackY - px * 8.5f - stepPhase * px * 0.8f, smokeBaseX + px * 3f, trackY - px * 7f - stepPhase * px * 0.8f, pixelPaint)
 
-        // Corpo do trem (locomotiva + vagão)
         val bodyLeft = rect.centerX() - px * 6.5f + trainMoveX
         val bodyRight = rect.centerX() + px * 5.5f + trainMoveX
         val bodyTop = trackY - px * 4.2f
@@ -469,7 +488,6 @@ class FrameRenderer(private val context: Context) {
         pixelPaint.color = accentColor
         canvas.drawRect(bodyLeft, bodyTop, bodyRight, bodyBottom, pixelPaint)
 
-        // Cabine e janelas do trem
         pixelPaint.color = Color.parseColor("#1E293B")
         canvas.drawRect(bodyLeft + px * 0.8f, bodyTop - px * 1.2f, bodyLeft + px * 3.2f, bodyTop, pixelPaint)
 
@@ -479,21 +497,128 @@ class FrameRenderer(private val context: Context) {
             canvas.drawRect(wx, bodyTop + px * 0.8f, wx + px * 1.3f, bodyTop + px * 1.9f, pixelPaint)
         }
 
-        // Farol dianteiro do trem
         pixelPaint.color = Color.parseColor("#FFFBEB")
         canvas.drawRect(bodyRight, bodyTop + px * 1.5f, bodyRight + px * 0.8f, bodyTop + px * 2.5f, pixelPaint)
 
-        // Rodas do trem
         pixelPaint.color = Color.parseColor("#94A3B8")
         listOf(bodyLeft + px * 2f, bodyLeft + px * 6.5f, bodyLeft + px * 10.5f).forEach { wheelX ->
             canvas.drawRect(wheelX, trackY - px * 1.1f, wheelX + px * 1.4f, trackY + px * 0.2f, pixelPaint)
         }
 
-        // Trilhos horizontais
         pixelPaint.color = Color.parseColor("#64748B")
         canvas.drawRect(rect.left, trackY + px * 0.3f, rect.right, trackY + px * 0.9f, pixelPaint)
         pixelPaint.color = Color.parseColor("#334155")
         canvas.drawRect(rect.left, trackY + px * 1.3f, rect.right, trackY + px * 1.8f, pixelPaint)
+    }
+
+    private fun drawPixelEconomyScene(canvas: Canvas, rect: RectF, stepPhase: Int, accentColor: Int) {
+        val px = 16f
+        pixelPaint.color = Color.parseColor("#0A192F")
+        canvas.drawRect(rect, pixelPaint)
+
+        val baseY = rect.bottom - px * 3f
+        val barHeights = listOf(3f, 5f, 4f, 7f, 6f + stepPhase * 0.6f)
+        val totalBars = barHeights.size
+        val barW = ((rect.width() - px * 6f) / (totalBars * 1.6f)).coerceAtLeast(px * 1.6f)
+        val startX = rect.left + px * 3f
+
+        barHeights.forEachIndexed { idx, h ->
+            val left = startX + idx * (barW * 1.6f)
+            val top = (baseY - h * px).coerceAtLeast(rect.top + px * 3f)
+            pixelPaint.color = if (idx == totalBars - 1) accentColor else Color.parseColor("#22C55E")
+            canvas.drawRect(left, top, left + barW, baseY, pixelPaint)
+        }
+
+        // Linha ascendente em pixels acima das barras
+        pixelPaint.color = Color.parseColor("#FACC15")
+        for (i in 0 until totalBars) {
+            val x = startX + i * (barW * 1.6f) + barW * 0.25f
+            val y = (baseY - (barHeights[i] + 1.8f) * px).coerceAtLeast(rect.top + px * 2f)
+            canvas.drawRect(x, y, x + px * 1.2f, y + px * 1.2f, pixelPaint)
+        }
+
+        pixelPaint.color = Color.parseColor("#334155")
+        canvas.drawRect(rect.left, baseY, rect.right, rect.bottom, pixelPaint)
+    }
+
+    private fun drawPixelTechScene(canvas: Canvas, rect: RectF, stepPhase: Int, accentColor: Int) {
+        val px = 16f
+        pixelPaint.color = Color.parseColor("#081221")
+        canvas.drawRect(rect, pixelPaint)
+
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+
+        // Núcleo central em blocos de pixel
+        pixelPaint.color = Color.parseColor("#1E293B")
+        canvas.drawRect(cx - px * 4f, cy - px * 3f, cx + px * 4f, cy + px * 3f, pixelPaint)
+
+        pixelPaint.color = accentColor
+        val corePad = if (stepPhase == 1) px * 1.5f else px * 2f
+        canvas.drawRect(cx - corePad, cy - corePad, cx + corePad, cy + corePad, pixelPaint)
+
+        // Trilhas/nós conectados ao núcleo
+        pixelPaint.color = Color.parseColor("#38BDF8")
+        val nodeShift = (stepPhase - 1) * px * 0.6f
+        canvas.drawRect(rect.left + px * 2f, cy - px * 0.5f + nodeShift, cx - px * 4f, cy + px * 0.5f + nodeShift, pixelPaint)
+        canvas.drawRect(cx + px * 4f, cy - px * 0.5f - nodeShift, rect.right - px * 2f, cy + px * 0.5f - nodeShift, pixelPaint)
+        canvas.drawRect(cx - px * 0.5f, rect.top + px * 2f, cx + px * 0.5f, cy - px * 3f, pixelPaint)
+        canvas.drawRect(cx - px * 0.5f, cy + px * 3f, cx + px * 0.5f, rect.bottom - px * 2f, pixelPaint)
+    }
+
+    private fun drawPixelRoadScene(canvas: Canvas, rect: RectF, stepPhase: Int, accentColor: Int) {
+        val px = 16f
+        pixelPaint.color = Color.parseColor("#0F172A")
+        canvas.drawRect(rect, pixelPaint)
+
+        val roadTop = rect.top + (rect.height() * 0.45f)
+        pixelPaint.color = Color.parseColor("#1E293B")
+        canvas.drawRect(rect.left, roadTop, rect.right, rect.bottom, pixelPaint)
+
+        // Faixa tracejada da pista movendo-se em passos
+        pixelPaint.color = Color.parseColor("#FACC15")
+        val dashShift = (stepPhase - 1) * px * 2f
+        var dx = rect.left + px + dashShift
+        val dashY = roadTop + (rect.height() - roadTop) * 0.48f
+        while (dx < rect.right - px * 2f) {
+            canvas.drawRect(dx, dashY, dx + px * 2.5f, dashY + px * 0.7f, pixelPaint)
+            dx += px * 4.5f
+        }
+
+        // Veículo estilizado em pixel art na pista
+        val carMove = (stepPhase - 1) * px * 1.5f
+        val carW = px * 7f
+        val carH = px * 3f
+        val carLeft = rect.centerX() - carW / 2f + carMove
+        val carTop = roadTop - px * 1.2f
+
+        pixelPaint.color = accentColor
+        canvas.drawRect(carLeft, carTop, carLeft + carW, carTop + carH, pixelPaint)
+        pixelPaint.color = Color.parseColor("#38BDF8")
+        canvas.drawRect(carLeft + px * 1.5f, carTop - px * 1.3f, carLeft + carW - px * 1.5f, carTop, pixelPaint)
+        pixelPaint.color = Color.parseColor("#FFFBEB")
+        canvas.drawRect(carLeft + carW, carTop + px * 1.2f, carLeft + carW + px * 0.8f, carTop + px * 2.2f, pixelPaint)
+    }
+
+    private fun drawPixelAlertScene(canvas: Canvas, rect: RectF, stepPhase: Int, accentColor: Int) {
+        val px = 16f
+        pixelPaint.color = Color.parseColor("#1C0B0E")
+        canvas.drawRect(rect, pixelPaint)
+
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+
+        // Moldura de alerta em blocos
+        pixelPaint.color = if (stepPhase == 2) accentColor else Color.parseColor("#EF4444")
+        canvas.drawRect(cx - px * 4.5f, cy - px * 4.5f, cx + px * 4.5f, cy + px * 4.5f, pixelPaint)
+
+        pixelPaint.color = Color.parseColor("#0F172A")
+        canvas.drawRect(cx - px * 3.5f, cy - px * 3.5f, cx + px * 3.5f, cy + px * 3.5f, pixelPaint)
+
+        // Barra e ponto de exclamação em pixel
+        pixelPaint.color = Color.parseColor("#FACC15")
+        canvas.drawRect(cx - px * 0.7f, cy - px * 2.4f, cx + px * 0.7f, cy + px * 0.7f, pixelPaint)
+        canvas.drawRect(cx - px * 0.7f, cy + px * 1.4f, cx + px * 0.7f, cy + px * 2.5f, pixelPaint)
     }
 
     private fun drawPixelCityScene(canvas: Canvas, rect: RectF, stepPhase: Int, accentColor: Int) {
