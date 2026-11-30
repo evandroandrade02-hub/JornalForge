@@ -80,6 +80,17 @@ object ScriptParser {
                         narration = narration,
                         keywords = keywords
                     )
+                    val legacyStyleTerms = Regex(
+                        "(?i)low[- ]poly|nintendo\\s*64|n64|pixel\\s*art|distance\\s*fog|retro\\s*3d"
+                    )
+                    val visualQuery = if (explicitVisualQuery.isBlank()) {
+                        fallbackQuery
+                    } else {
+                        val sceneSpecificDescription = explicitVisualQuery
+                            .replace(legacyStyleTerms, "")
+                            .trim()
+                        "$sceneSpecificDescription. $fallbackQuery"
+                    }
 
                     parsedScenes.add(
                         NormalizedScene(
@@ -90,7 +101,7 @@ object ScriptParser {
                             textRate = item["text_rate"]?.jsonPrimitive?.contentOrNull ?: "low",
                             lowerThird = item["lower_third"]?.jsonPrimitive?.contentOrNull ?: "",
                             keywords = keywords,
-                            visualQuery = explicitVisualQuery.ifBlank { fallbackQuery }
+                            visualQuery = visualQuery
                         )
                     )
                 }
